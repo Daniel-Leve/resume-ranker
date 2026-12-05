@@ -253,16 +253,17 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub "resume-api-handler-${StageName}"
-      CodeUri: .
+      CodeUri: .lambda-src/application-api
       Handler: api.handlers.application_handler.lambda_handler
       Description: REST API handler for tenant, job, and application management.
       Policies:
         # Presigned URL generation for applicant resume uploads
         - Statement:
-            - Sid: S3PresignedUrlOnly
+            - Sid: ScopedResumePresignedUrls
               Effect: Allow
               Action:
                 - s3:PutObject
+                - s3:GetObject
               Resource: !Sub "arn:aws:s3:::${ResumeBucketName}/incoming/*"
         # Send screening trigger messages to SQS
         - SQSSendMessagePolicy:
@@ -292,6 +293,14 @@ Resources:
           Properties:
             RestApiId: !Ref ResumeScreeningApi
             Path: /tenants
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        PostRecruiterOnboardingTenant:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ResumeScreeningApi
+            Path: /recruiter/onboarding/tenant
             Method: POST
             Auth:
               Authorizer: CognitoAuthorizer
@@ -364,6 +373,41 @@ Resources:
           Properties:
             RestApiId: !Ref ResumeScreeningApi
             Path: /screening-runs/{screening_run_id}
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
+        # Candidate listing is authenticated and subject-scoped in the handler.
+        # It is mapped for contract parity only; F1.2 must make authenticated
+        # application creation reliable before the candidate workflow is released.
+        GetCandidateApplications:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ResumeScreeningApi
+            Path: /candidate/applications
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
+        PostCandidateApplication:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ResumeScreeningApi
+            Path: /candidate/jobs/{job_id}/applications
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        GetCandidateApplication:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ResumeScreeningApi
+            Path: /candidate/applications/{application_id}
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
+        GetCandidateApplicationFeedback:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ResumeScreeningApi
+            Path: /candidate/applications/{application_id}/feedback
             Method: GET
             Auth:
               Authorizer: CognitoAuthorizer
@@ -448,6 +492,14 @@ Resources:
             Method: GET
             Auth:
               Authorizer: CognitoAuthorizer
+        GetResumeDownloadUrl:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ResumeScreeningApi
+            Path: /jobs/{job_id}/candidates/{candidate_id}/resume-url
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
         GetReviewQueue:
           Type: Api
           Properties:
@@ -465,6 +517,12 @@ Resources:
             Auth:
               Authorizer: CognitoAuthorizer
         # ── Public routes (no auth — candidate facing) ──────────────────────
+        GetPublicJobs:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ResumeScreeningApi
+            Path: /jobs
+            Method: GET
         GetPublicJob:
           Type: Api
           Properties:
@@ -495,7 +553,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub "resume-post-confirmation-${StageName}"
-      CodeUri: .
+      CodeUri: .lambda-src/post-confirmation
       Handler: api.workers.post_confirmation.lambda_handler
       Description: >
         Cognito PostConfirmation trigger. Logs new users to MongoDB after
@@ -511,7 +569,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub "resume-indexing-worker-${StageName}"
-      CodeUri: .
+      CodeUri: .lambda-src/indexing-worker
       Handler: api.workers.indexing_worker.lambda_handler
       Description: >
         Triggered by SQS when extracted.json lands in S3.
@@ -553,7 +611,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub "resume-screening-worker-${StageName}"
-      CodeUri: .
+      CodeUri: .lambda-src/screening-worker
       Handler: api.workers.screening_worker.lambda_handler
       Description: >
         Triggered by SQS. Runs Phase 2 hybrid retrieval + Phase 3 reranking.

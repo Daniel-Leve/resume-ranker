@@ -99,6 +99,7 @@ def lambda_handler(event: dict, context: object) -> dict:
                     "email": email,
                     "username": username,
                     "created_at": _now_iso(),
+                    "principal_types": ["CANDIDATE"],
                 }
             },
             upsert=True,

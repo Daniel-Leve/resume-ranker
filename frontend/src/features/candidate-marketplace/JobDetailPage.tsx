@@ -90,7 +90,7 @@ export const JobDetailPage: React.FC = () => {
               </span>
               <span className="flex items-center gap-1.5">
                 <MapPin className="h-4 w-4 text-slate-400" />
-                Remote / Flexible
+                {job.location || "Location not provided"}
               </span>
               {job.created_at && (
                 <span className="flex items-center gap-1.5 text-slate-400">

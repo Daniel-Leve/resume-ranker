@@ -38,6 +38,7 @@ Validates:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -76,6 +77,7 @@ def _event(
     query_params: dict | None = None,
     body: dict | None = None,
     claims: dict | None = None,
+    headers: dict | None = None,
 ) -> dict:
     evt = {
         "httpMethod": method,
@@ -83,6 +85,7 @@ def _event(
         "pathParameters": path_params or {},
         "queryStringParameters": query_params or {},
         "body": json.dumps(body) if body is not None else None,
+        "headers": headers or {},
         "requestContext": {},
     }
     if claims is not None:
@@ -231,6 +234,7 @@ class TestEndToEndScreeningPipeline:
 
     def test_full_pipeline_success(self):
         collections = {
+            "users": InMemoryCollection(),
             "tenants": InMemoryCollection(),
             "tenant_memberships": InMemoryCollection(),
             "jobs": InMemoryCollection(),
@@ -242,10 +246,10 @@ class TestEndToEndScreeningPipeline:
 
         recruiter_claims = _claims(sub="recruiter-sub-100", email="lead_hr@techcorp.com")
 
-        # 1. Recruiter creates tenant
+        # 1. Recruiter explicitly onboards and creates tenant
         with patch("api.handlers.application_handler._get_mongo", return_value=mock_client):
             res = lambda_handler(_event(
-                "POST", "/tenants",
+                "POST", "/recruiter/onboarding/tenant",
                 body={"name": "TechCorp"},
                 claims=recruiter_claims,
             ), None)
@@ -296,6 +300,7 @@ class TestEndToEndScreeningPipeline:
                 assert res["statusCode"] == 201
                 app_body = json.loads(res["body"])
                 app_id = app_body["application_id"]
+                access_token = app_body["candidate_access_token"]
                 s3_key = app_body["s3_key"]
                 assert s3_key == f"incoming/saas__{tenant_id}__{job_id}__{app_id}.pdf"
                 assert "upload_url" in app_body
@@ -305,6 +310,7 @@ class TestEndToEndScreeningPipeline:
             res = lambda_handler(_event(
                 "GET", "/jobs/{job_id}/applications/{application_id}/status",
                 path_params={"job_id": job_id, "application_id": app_id},
+                headers={"X-Application-Token": access_token},
             ), None)
             assert res["statusCode"] == 200
             cand_status = json.loads(res["body"])
@@ -632,6 +638,7 @@ class TestPublicBoundaryAndTenantIsolation:
                     "phase2_status": "INDEXED",
                     "internal_notes": "Do not hire",
                     "s3_resume_key": "incoming/secret/resume.pdf",
+                    "candidate_access_token_hash": hashlib.sha256(b"legacy-token").hexdigest(),
                 }
             ]),
         }
@@ -641,6 +648,7 @@ class TestPublicBoundaryAndTenantIsolation:
             res = lambda_handler(_event(
                 "GET", "/jobs/{job_id}/applications/{application_id}/status",
                 path_params={"job_id": "job-1", "application_id": "app-secret-1"},
+                headers={"X-Application-Token": "legacy-token"},
             ), None)
             assert res["statusCode"] == 200
             data = json.loads(res["body"])
@@ -820,10 +828,10 @@ class TestOpenApiAndTemplateParity:
     3. docs/openapi.yaml (OpenAPI 3.0.3 paths and methods)
     """
 
-    def test_router_has_exact_27_operations(self):
-        assert len(_ROUTES) == 27, f"Expected 27 registered route operations in router, found {len(_ROUTES)}"
+    def test_router_has_exact_34_operations(self):
+        assert len(_ROUTES) == 34, f"Expected 34 registered route operations in router, found {len(_ROUTES)}"
 
-    def test_openapi_has_exact_27_operations_across_20_paths(self):
+    def test_openapi_has_exact_34_operations_across_27_paths(self):
         openapi_path = os.path.join(os.path.dirname(__file__), "..", "..", "docs", "openapi.yaml")
         assert os.path.isfile(openapi_path), f"OpenAPI file not found at {openapi_path}"
 
@@ -831,7 +839,7 @@ class TestOpenApiAndTemplateParity:
             spec = yaml.safe_load(f)
 
         paths = spec.get("paths", {})
-        assert len(paths) == 20, f"Expected 20 unique paths in docs/openapi.yaml, found {len(paths)}"
+        assert len(paths) == 27, f"Expected 27 unique paths in docs/openapi.yaml, found {len(paths)}"
 
         openapi_operations = set()
         for path_name, methods in paths.items():
@@ -839,8 +847,8 @@ class TestOpenApiAndTemplateParity:
                 if method.lower() in ["get", "post", "patch", "delete", "put"]:
                     openapi_operations.add((method.upper(), path_name))
 
-        assert len(openapi_operations) == 27, (
-            f"Expected 27 total operations in docs/openapi.yaml, found {len(openapi_operations)}: {openapi_operations}"
+        assert len(openapi_operations) == 34, (
+            f"Expected 34 total operations in docs/openapi.yaml, found {len(openapi_operations)}: {openapi_operations}"
         )
 
         router_operations = set(_ROUTES.keys())
@@ -850,7 +858,7 @@ class TestOpenApiAndTemplateParity:
             f"In Router only: {router_operations - openapi_operations}"
         )
 
-    def test_sam_template_has_exact_27_api_events(self):
+    def test_sam_template_has_exact_34_api_events(self):
         template_path = os.path.join(os.path.dirname(__file__), "..", "..", "template.yaml")
         assert os.path.isfile(template_path), f"template.yaml not found at {template_path}"
 
@@ -867,8 +875,8 @@ class TestOpenApiAndTemplateParity:
         )
         parsed_events = set((method.upper(), path) for path, method in api_events)
 
-        assert len(parsed_events) == 27, (
-            f"Expected 27 API events in template.yaml, found {len(parsed_events)}: {parsed_events}"
+        assert len(parsed_events) == 34, (
+            f"Expected 34 API events in template.yaml, found {len(parsed_events)}: {parsed_events}"
         )
 
         router_operations = set(_ROUTES.keys())

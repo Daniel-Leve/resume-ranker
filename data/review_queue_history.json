@@ -355,5 +355,22 @@
     "resolved_at": "2026-10-24T06:45:30.680599+00:00",
     "resolved_by": "recruiter-sub-100",
     "override_notes": "Approved after manual resume inspection"
+  },
+  {
+    "resume_id": "cand-flagged-01",
+    "candidate_id": "cand-flagged-01",
+    "job_id": "job-101",
+    "tenant_id": null,
+    "status": "PROMOTED",
+    "flag_reasons": [
+      "possible_false_negative"
+    ],
+    "rerank_rank": 8,
+    "weighted_score": 0.92,
+    "payload": {},
+    "created_at": "2026-12-05T11:40:33.422545+00:00",
+    "resolved_at": "2026-12-05T11:40:33.460905+00:00",
+    "resolved_by": "recruiter-sub-100",
+    "override_notes": "Approved after manual resume inspection"
   }
 ]

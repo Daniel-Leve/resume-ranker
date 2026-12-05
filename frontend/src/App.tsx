@@ -19,6 +19,7 @@ import { TrackApplicationPage } from "./features/candidate-applications/TrackApp
 
 // Recruiter Portal Pages
 import { RecruiterLoginPage } from "./features/auth/RecruiterLoginPage";
+import { RecruiterOnboardingPage } from "./features/auth/RecruiterOnboardingPage";
 import { RecruiterDashboardPage } from "./features/recruiter-dashboard/RecruiterDashboardPage";
 import { JobsListPage } from "./features/jobs/JobsListPage";
 import { NewJobPage } from "./features/jobs/NewJobPage";
@@ -47,6 +48,7 @@ export const App: React.FC = () => {
         }
       >
         <Route index element={<Navigate to="/recruiter/dashboard" replace />} />
+        <Route path="onboarding" element={<RecruiterOnboardingPage />} />
         <Route path="dashboard" element={<RecruiterDashboardPage />} />
         <Route path="jobs" element={<JobsListPage />} />
         <Route path="jobs/new" element={<NewJobPage />} />
@@ -88,7 +90,11 @@ export const App: React.FC = () => {
         />
         <Route
           path="/candidate/feedback/:jobId/:applicationId"
-          element={<CandidateFeedbackPage />}
+          element={
+            <CandidateProtectedRoute>
+              <CandidateFeedbackPage />
+            </CandidateProtectedRoute>
+          }
         />
       </Route>
 

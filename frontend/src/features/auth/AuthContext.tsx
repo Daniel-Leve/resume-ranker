@@ -1,17 +1,16 @@
 import React, { createContext, useContext, useState, useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   AuthUser,
   getRecruiterUser,
   getCandidateUser,
-  getRecruiterToken,
-  getCandidateToken,
+  getValidToken,
   signInRecruiter,
   signInCandidate,
   signUpCandidate,
   confirmCandidateSignUp,
   signOutRecruiter,
   signOutCandidate,
-  isTokenValid,
 } from "../../lib/auth/cognito";
 
 interface AuthContextType {
@@ -32,37 +31,30 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const queryClient = useQueryClient();
   const [recruiter, setRecruiter] = useState<AuthUser | null>(null);
   const [candidate, setCandidate] = useState<AuthUser | null>(null);
 
   useEffect(() => {
-    // Check recruiter token
-    const rToken = getRecruiterToken();
-    if (rToken && isTokenValid(rToken)) {
-      setRecruiter(getRecruiterUser());
-    } else {
-      signOutRecruiter();
-      setRecruiter(null);
-    }
-
-    // Check candidate token
-    const cToken = getCandidateToken();
-    if (cToken && isTokenValid(cToken)) {
-      setCandidate(getCandidateUser());
-    } else {
-      signOutCandidate();
-      setCandidate(null);
-    }
+    let active = true;
+    void Promise.all([getValidToken("recruiter"), getValidToken("candidate")]).then(([rToken, cToken]) => {
+      if (!active) return;
+      setRecruiter(rToken ? getRecruiterUser() : null);
+      setCandidate(cToken ? getCandidateUser() : null);
+    });
+    return () => { active = false; };
   }, []);
 
   const loginRecruiter = async (email: string, pass: string): Promise<AuthUser> => {
     const user = await signInRecruiter(email, pass);
+    queryClient.clear();
     setRecruiter(user);
     return user;
   };
 
   const loginCandidate = async (email: string, pass: string): Promise<AuthUser> => {
     const user = await signInCandidate(email, pass);
+    queryClient.clear();
     setCandidate(user);
     return user;
   };
@@ -77,11 +69,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logoutRecruiter = () => {
     signOutRecruiter();
+    queryClient.clear();
     setRecruiter(null);
   };
 
   const logoutCandidate = () => {
     signOutCandidate();
+    queryClient.clear();
     setCandidate(null);
   };
 

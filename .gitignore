@@ -10,4 +10,5 @@ node_modules/
 .venv/
 output/
 .aws-sam/
+.lambda-src/
 samconfig.toml

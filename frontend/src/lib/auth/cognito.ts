@@ -17,6 +17,8 @@ export interface AuthUser {
   tenantRole?: "ADMIN" | "MEMBER";
 }
 
+export type AuthPortal = "recruiter" | "candidate";
+
 const RECRUITER_ID_KEY = "recruitai_recruiter_id_token";
 const RECRUITER_ACCESS_KEY = "recruitai_recruiter_access_token";
 const RECRUITER_REFRESH_KEY = "recruitai_recruiter_refresh_token";
@@ -192,6 +194,35 @@ export async function signInCandidate(email: string, pass: string): Promise<Auth
 
 export function getCandidateToken(): string | null {
   return localStorage.getItem(CANDIDATE_ID_KEY);
+}
+
+function tokenKeys(portal: AuthPortal) {
+  return portal === "recruiter"
+    ? { id: RECRUITER_ID_KEY, access: RECRUITER_ACCESS_KEY, refresh: RECRUITER_REFRESH_KEY }
+    : { id: CANDIDATE_ID_KEY, access: CANDIDATE_ACCESS_KEY, refresh: CANDIDATE_REFRESH_KEY };
+}
+
+export async function getValidToken(portal: AuthPortal): Promise<string | null> {
+  const keys = tokenKeys(portal);
+  const current = localStorage.getItem(keys.id);
+  if (isTokenValid(current)) return current;
+  const refreshToken = localStorage.getItem(keys.refresh);
+  if (!refreshToken) return null;
+  try {
+    const result = await cognitoRequest("InitiateAuth", {
+      AuthFlow: "REFRESH_TOKEN_AUTH",
+      ClientId: CONFIG.COGNITO_CLIENT_ID,
+      AuthParameters: { REFRESH_TOKEN: refreshToken },
+    });
+    const auth = result.AuthenticationResult;
+    if (!auth?.IdToken) throw new Error("Refresh response did not contain an ID token");
+    localStorage.setItem(keys.id, auth.IdToken);
+    if (auth.AccessToken) localStorage.setItem(keys.access, auth.AccessToken);
+    return auth.IdToken;
+  } catch {
+    if (portal === "recruiter") signOutRecruiter(); else signOutCandidate();
+    return null;
+  }
 }
 
 export function getCandidateUser(): AuthUser | null {

@@ -41,23 +41,34 @@ export const CandidatePipelinePage: React.FC = () => {
   });
 
   const {
-    data: applications = [],
+    data: applicationPage,
     isLoading: isLoadingApps,
     refetch: refetchApps,
     isFetching,
   } = useQuery({
-    queryKey: ["recruiter-applications", jobId],
+    queryKey: ["recruiter-applications", jobId, { limit: 50, skip: 0 }],
     queryFn: () => recruiterApi.getApplications(jobId!),
     enabled: Boolean(jobId),
   });
+
+  const applications = applicationPage?.applications ?? [];
+  const { data: screeningResults } = useQuery({
+    queryKey: ["screening-results", jobId],
+    queryFn: () => recruiterApi.getScreeningResults(jobId!),
+    enabled: Boolean(jobId),
+    retry: false,
+  });
+  const rankings = new Map((screeningResults?.candidates ?? []).flatMap((candidate) =>
+    candidate.application_id ? [[candidate.application_id, candidate] as const] : []
+  ));
 
   const { data: screeningStatus } = useQuery({
     queryKey: ["screening-status", jobId],
     queryFn: () => recruiterApi.getScreeningStatus(jobId!),
     enabled: Boolean(jobId),
     refetchInterval: (query) => {
-      const s = query.state.data?.status;
-      return s === "PROCESSING" || s === "RUNNING" ? 4000 : false;
+      const s = query.state.data?.screening_run_status;
+      return s === "QUEUED" || s?.startsWith("RUNNING") ? 4000 : false;
     },
   });
 
@@ -242,10 +253,12 @@ export const CandidatePipelinePage: React.FC = () => {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {applications.map((cand, idx) => (
+                {applications.map((cand) => {
+                  const ranking = rankings.get(cand.application_id);
+                  return (
                   <TableRow key={cand.application_id} className="hover:bg-slate-50/50">
                     <TableCell className="text-center font-bold text-slate-700 text-sm">
-                      {cand.rank || idx + 1}
+                      {ranking?.rerank_rank ?? "Not ranked"}
                     </TableCell>
                     <TableCell className="font-medium text-slate-900">
                       <div>
@@ -258,28 +271,14 @@ export const CandidatePipelinePage: React.FC = () => {
                     <TableCell>
                       <div className="flex items-center gap-2">
                         <span className="font-bold text-slate-900 text-sm font-mono">
-                          {cand.score != null ? Math.round(cand.score) : "—"}
+                          {ranking?.rerank_score ?? "Not evaluated"}
                         </span>
-                        {cand.score != null && (
-                          <div className="w-16 h-2 rounded-full bg-slate-100 overflow-hidden">
-                            <div
-                              className={`h-full rounded-full ${
-                                cand.score >= 80
-                                  ? "bg-emerald-500"
-                                  : cand.score >= 60
-                                  ? "bg-amber-500"
-                                  : "bg-rose-500"
-                              }`}
-                              style={{ width: `${Math.min(cand.score, 100)}%` }}
-                            />
-                          </div>
-                        )}
                       </div>
                     </TableCell>
                     <TableCell>{getDecisionBadge(cand.decision)}</TableCell>
                     <TableCell className="text-xs text-slate-600 max-w-xs truncate">
-                      {cand.strengths && cand.strengths.length > 0 ? (
-                        <span>{cand.strengths.slice(0, 2).join(" • ")}</span>
+                      {ranking?.explanation?.evidence_gaps?.length ? (
+                        <span>{ranking.explanation.evidence_gaps.slice(0, 2).join(" • ")}</span>
                       ) : (
                         <span className="text-slate-400 italic">No evidence extracted yet</span>
                       )}
@@ -297,7 +296,8 @@ export const CandidatePipelinePage: React.FC = () => {
                       </Button>
                     </TableCell>
                   </TableRow>
-                ))}
+                  );
+                })}
               </TableBody>
             </Table>
           </div>

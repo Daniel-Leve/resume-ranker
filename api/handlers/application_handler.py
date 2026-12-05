@@ -117,6 +117,21 @@ def _resolve_job_tenant(db, job_id: str) -> Optional[str]:
 
 # ─── Route Handlers ────────────────────────────────────────────────────────────
 
+def _create_tenant_records(db, auth: AuthContext, name: str) -> dict:
+    """Create a tenant only after the caller passed an explicit onboarding check."""
+    tenant_id = _new_id()
+    now = _now_iso()
+    db["tenants"].insert_one({
+        "_id": tenant_id, "tenant_id": tenant_id, "name": name,
+        "created_at": now, "status": "ACTIVE", "created_by_sub": auth.user_sub,
+    })
+    db["tenant_memberships"].insert_one({
+        "_id": f"{auth.user_sub}:{tenant_id}", "user_sub": auth.user_sub,
+        "tenant_id": tenant_id, "role": "ADMIN", "created_at": now,
+    })
+    return {"tenant_id": tenant_id, "name": name, "role": "ADMIN"}
+
+
 def _post_tenant(event: dict) -> dict:
     """
     POST /tenants  [PROTECTED — requires valid JWT]
@@ -134,32 +149,41 @@ def _post_tenant(event: dict) -> dict:
     if not name:
         return _response(400, {"error": "Field 'name' is required."})
 
-    tenant_id = _new_id()
-    now = _now_iso()
-
-    tenant_doc = {
-        "_id": tenant_id,
-        "tenant_id": tenant_id,
-        "name": name,
-        "created_at": now,
-        "status": "ACTIVE",
-        "created_by_sub": auth.user_sub,
-    }
-    membership_doc = {
-        "_id": f"{auth.user_sub}:{tenant_id}",
-        "user_sub": auth.user_sub,
-        "tenant_id": tenant_id,
-        "role": "ADMIN",
-        "created_at": now,
-    }
-
     with _get_mongo() as client:
         db = client[MONGODB_DATABASE]
-        db["tenants"].insert_one(tenant_doc)
-        db["tenant_memberships"].insert_one(membership_doc)
+        profile = db["users"].find_one({"_id": auth.user_sub}) or {}
+        principal_types = profile.get("principal_types", [])
+        existing_membership = db["tenant_memberships"].find_one({"user_sub": auth.user_sub})
+        if "RECRUITER" not in principal_types and not existing_membership:
+            return _response(403, {
+                "error": "Explicit recruiter onboarding is required before creating an organization.",
+                "code": "RECRUITER_ONBOARDING_REQUIRED",
+            })
+        result = _create_tenant_records(db, auth, name)
 
-    logger.info("Created tenant %s by user_sub=%s", tenant_id, auth.user_sub)
-    return _response(201, {"tenant_id": tenant_id, "name": name, "role": "ADMIN"})
+    logger.info("Created tenant %s by user_sub=%s", result["tenant_id"], auth.user_sub)
+    return _response(201, result)
+
+
+def _post_recruiter_onboarding(event: dict) -> dict:
+    """Explicitly opt an authenticated identity into creating its first recruiter tenant."""
+    auth, err = _require_auth(event)
+    if err:
+        return err
+    body = json.loads(event.get("body") or "{}")
+    name = body.get("name", "").strip()
+    if not name:
+        return _response(400, {"error": "Field 'name' is required."})
+    with _get_mongo() as client:
+        db = client[MONGODB_DATABASE]
+        db["users"].update_one(
+            {"_id": auth.user_sub},
+            {"$setOnInsert": {"user_sub": auth.user_sub, "email": auth.email, "username": auth.username, "created_at": _now_iso()},
+             "$addToSet": {"principal_types": "RECRUITER"}},
+            upsert=True,
+        )
+        result = _create_tenant_records(db, auth, name)
+    return _response(201, result)
 
 
 def _post_job(event: dict) -> dict:
@@ -303,7 +327,7 @@ def _get_job(event: dict) -> dict:
     return _response(200, job)
 
 
-def _post_application(event: dict) -> dict:
+def _create_application(event: dict, candidate_auth: Optional[AuthContext] = None) -> dict:
     """
     POST /jobs/{job_id}/applications  [PUBLIC — no authentication required]
 
@@ -366,11 +390,9 @@ def _post_application(event: dict) -> dict:
     candidate_id = raw_name_slug or application_id
     now = _now_iso()
 
-    # Check if caller is authenticated as candidate or recruiter
-    candidate_user_sub = None
-    auth_ctx = extract_auth_context(event)
-    if auth_ctx and auth_ctx.user_sub:
-        candidate_user_sub = auth_ctx.user_sub
+    # Only the protected candidate route supplies trusted ownership. Public
+    # legacy submissions remain deliberately unowned and token-based.
+    candidate_user_sub = candidate_auth.user_sub if candidate_auth else None
 
     # Generate secure candidate access token for candidate portal authentication
     candidate_access_token = secrets.token_urlsafe(32)
@@ -422,6 +444,19 @@ def _post_application(event: dict) -> dict:
         "s3_key": s3_key,
         "instructions": "PUT your PDF to the upload_url with Content-Type: application/pdf",
     })
+
+
+def _post_application(event: dict) -> dict:
+    """Legacy public submission; it intentionally cannot establish Cognito ownership."""
+    return _create_application(event)
+
+
+def _post_candidate_application(event: dict) -> dict:
+    """Authenticated candidate submission with ownership derived from verified JWT claims."""
+    auth, err = _require_auth(event)
+    if err:
+        return err
+    return _create_application(event, candidate_auth=auth)
 
 
 def _post_screening(event: dict) -> dict:
@@ -1186,7 +1221,7 @@ def _post_review_queue_action(event: dict) -> dict:
             return _response(500, {"error": f"Failed to resolve review item: {inner_exc}"})
 
 
-def _get_candidate_feedback(event: dict) -> dict:
+def _get_candidate_feedback(event: dict, owned_candidate_sub: Optional[str] = None) -> dict:
     """
     GET /jobs/{job_id}/applications/{application_id}/feedback  [PUBLIC — Candidate Portal with access token or Recruiter JWT]
     Returns constructive candidate feedback ONLY when an authoritative decision has confirmed REJECTED status.
@@ -1199,7 +1234,9 @@ def _get_candidate_feedback(event: dict) -> dict:
     path_params = event.get("pathParameters") or {}
     job_id = path_params.get("job_id")
     application_id = path_params.get("application_id")
-    if not job_id or not application_id:
+    if not application_id:
+        return _response(400, {"error": "application_id path parameter is required."})
+    if not job_id and not owned_candidate_sub:
         return _response(400, {"error": "job_id and application_id path parameters are required."})
 
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
@@ -1209,26 +1246,34 @@ def _get_candidate_feedback(event: dict) -> dict:
         or (event.get("queryStringParameters") or {}).get("token")
         or (event.get("queryStringParameters") or {}).get("access_token")
     )
-    if not candidate_token and headers.get("authorization", "").startswith("Bearer "):
+    if not owned_candidate_sub and not candidate_token and headers.get("authorization", "").startswith("Bearer "):
         token_part = headers["authorization"].split("Bearer ", 1)[1].strip()
         if not token_part.startswith("eyJ"):  # Not a JWT
             candidate_token = token_part
 
     recruiter_auth = None
-    if not candidate_token:
+    if not owned_candidate_sub and not candidate_token:
         recruiter_auth, _ = _require_auth(event)
 
     with _get_mongo() as client:
         db = client[MONGODB_DATABASE]
-        app = db["applications"].find_one({"_id": application_id, "job_id": job_id})
+        query = {"_id": application_id}
+        if owned_candidate_sub:
+            query["candidate_user_sub"] = owned_candidate_sub
+        if job_id:
+            query["job_id"] = job_id
+        app = db["applications"].find_one(query)
         if not app:
             return _response(404, {"error": "Application not found."})
+        job_id = app.get("job_id")
 
         tenant_id = app.get("tenant_id")
 
         # Credential Verification
         is_authorized = False
-        if recruiter_auth and tenant_id:
+        if owned_candidate_sub:
+            is_authorized = True
+        elif recruiter_auth and tenant_id:
             membership = require_tenant_access(
                 db["tenant_memberships"], recruiter_auth, tenant_id, minimum_role="MEMBER"
             )
@@ -1358,6 +1403,14 @@ def _get_candidate_feedback(event: dict) -> dict:
             if "what_resume_showed" in app["candidate_feedback"]:
                 payload["what_resume_showed"] = app["candidate_feedback"]["what_resume_showed"]
         return _response(200, payload)
+
+
+def _get_owned_candidate_feedback(event: dict) -> dict:
+    """Candidate feedback by verified application ownership; no access token required."""
+    auth, err = _require_auth(event)
+    if err:
+        return err
+    return _get_candidate_feedback(event, owned_candidate_sub=auth.user_sub)
 
 
 def _get_me(event: dict) -> dict:
@@ -1716,12 +1769,21 @@ def _get_candidate_application_status(event: dict) -> dict:
     if not job_id or not app_id:
         return _response(400, {"error": "job_id and application_id path parameters required."})
 
+    headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+    candidate_token = headers.get("x-application-token") or headers.get("x-candidate-token")
     with _get_mongo() as client:
         db = client[MONGODB_DATABASE]
         app = db["applications"].find_one({"_id": app_id, "job_id": job_id})
 
     if not app:
         return _response(404, {"error": "Application not found."})
+    expected_hash = app.get("candidate_access_token_hash")
+    if not candidate_token:
+        return _response(401, {"error": "Application access token required.", "code": "AUTHENTICATION_REQUIRED"})
+    if not expected_hash or not hmac.compare_digest(
+        hashlib.sha256(candidate_token.strip().encode("utf-8")).hexdigest(), expected_hash
+    ):
+        return _response(403, {"error": "Forbidden: Invalid application access token.", "code": "INVALID_TOKEN"})
 
     return _response(200, {
         "application_id": app_id,
@@ -1732,6 +1794,46 @@ def _get_candidate_application_status(event: dict) -> dict:
         "s3_uploaded": bool(app.get("s3_resume_key")),
         "created_at": app.get("created_at"),
     })
+
+
+def _candidate_safe_application(app: dict, job_doc: Optional[dict] = None) -> dict:
+    """Explicit candidate response allowlist; never return recruiter/private fields."""
+    job_doc = job_doc or {}
+    decision = app.get("decision") or app.get("status", "UNDECIDED")
+    return {
+        "application_id": app.get("application_id", app.get("_id")),
+        "job_id": app.get("job_id"),
+        "job_title": job_doc.get("title", "Role Application"),
+        "location": job_doc.get("location"),
+        "tenant_name": job_doc.get("tenant_name", "Hiring Company"),
+        "candidate_name": app.get("candidate_name", ""),
+        "status": app.get("status", "PENDING_UPLOAD"),
+        "decision": decision,
+        "phase1_status": app.get("phase1_status", "NOT_STARTED"),
+        "phase2_status": app.get("phase2_status", "NOT_STARTED"),
+        "phase3_status": app.get("phase3_status", "NOT_STARTED"),
+        "phase4_status": app.get("phase4_status", "NOT_STARTED"),
+        "created_at": app.get("created_at"),
+        "updated_at": app.get("updated_at"),
+        "has_feedback": bool(app.get("candidate_feedback") or decision in ("SHORTLISTED", "REJECTED", "CONFIRMED_REJECT")),
+    }
+
+
+def _get_candidate_application(event: dict) -> dict:
+    """Return one application only when its verified Cognito owner matches."""
+    auth, err = _require_auth(event)
+    if err:
+        return err
+    application_id = (event.get("pathParameters") or {}).get("application_id")
+    if not application_id:
+        return _response(400, {"error": "application_id path parameter required."})
+    with _get_mongo() as client:
+        db = client[MONGODB_DATABASE]
+        app = db["applications"].find_one({"_id": application_id, "candidate_user_sub": auth.user_sub})
+        if not app:
+            return _response(404, {"error": "Application not found."})
+        job = db["jobs"].find_one({"_id": app.get("job_id")}, {"title": 1, "location": 1}) or {}
+    return _response(200, _candidate_safe_application(app, job))
 
 
 def _delete_job(event: dict) -> dict:
@@ -1879,22 +1981,36 @@ def _get_public_jobs(event: dict) -> dict:
     Strips internal tenant operational details, notes, weights, and rubrics.
     """
     qs = event.get("queryStringParameters") or {}
-    search_q = (qs.get("q") or qs.get("search") or "").strip().lower()
+    search_q = (qs.get("q") or qs.get("search") or "").strip()
+    try:
+        limit = min(max(int(qs.get("limit", 20)), 1), 50)
+        skip = max(int(qs.get("skip", 0)), 0)
+    except (TypeError, ValueError):
+        return _response(400, {
+            "error": "Parameters 'limit' and 'skip' must be valid integers.",
+        })
 
     with _get_mongo() as client:
         db = client[MONGODB_DATABASE]
         query: dict = {"status": "OPEN"}
-        cursor = db["jobs"].find(query).sort("created_at", -1)
-        raw_jobs = list(cursor)
+        if search_q:
+            # The search value is escaped so it remains a literal case-insensitive
+            # match rather than becoming caller-controlled regular-expression code.
+            search_pattern = re.escape(search_q)
+            query["$or"] = [
+                {"title": {"$regex": search_pattern, "$options": "i"}},
+                {"description": {"$regex": search_pattern, "$options": "i"}},
+            ]
+        total = db["jobs"].count_documents(query)
+        raw_jobs = list(
+            db["jobs"].find(query).sort("created_at", -1).skip(skip).limit(limit)
+        )
 
         tenant_cache = {}
         enriched_jobs = []
         for j in raw_jobs:
             title = j.get("title", "")
             desc = j.get("description", "")
-            if search_q and search_q not in title.lower() and search_q not in desc.lower():
-                continue
-
             tid = j.get("tenant_id")
             tenant_name = "Hiring Company"
             if tid:
@@ -1907,14 +2023,18 @@ def _get_public_jobs(event: dict) -> dict:
                 "job_id": j.get("job_id", j.get("_id")),
                 "title": title,
                 "description": desc,
-                "location": j.get("location", "Remote / Hybrid"),
+                "location": j.get("location"),
                 "status": j.get("status", "OPEN"),
                 "created_at": j.get("created_at"),
                 "tenant_name": tenant_name,
-                "application_count": j.get("application_count", 0),
             })
 
-    return _response(200, {"jobs": enriched_jobs, "total": len(enriched_jobs)})
+    return _response(200, {
+        "jobs": enriched_jobs,
+        "total": total,
+        "limit": limit,
+        "skip": skip,
+    })
 
 
 def _get_candidate_applications(event: dict) -> dict:
@@ -1927,10 +2047,18 @@ def _get_candidate_applications(event: dict) -> dict:
     if err:
         return err
 
+    qs = event.get("queryStringParameters") or {}
+    try:
+        limit = min(max(int(qs.get("limit", 20)), 1), 100)
+        skip = max(int(qs.get("skip", 0)), 0)
+    except (TypeError, ValueError):
+        return _response(400, {"error": "Parameters 'limit' and 'skip' must be valid integers."})
+
     with _get_mongo() as client:
         db = client[MONGODB_DATABASE]
         query = {"candidate_user_sub": auth.user_sub}
-        raw_apps = list(db["applications"].find(query).sort("created_at", -1))
+        total = db["applications"].count_documents(query)
+        raw_apps = list(db["applications"].find(query).sort("created_at", -1).skip(skip).limit(limit))
 
         results = []
         for app in raw_apps:
@@ -1944,27 +2072,10 @@ def _get_candidate_applications(event: dict) -> dict:
                 if t_doc and t_doc.get("name"):
                     tenant_name = t_doc["name"]
 
-            decision = app.get("decision") or app.get("status", "UNDECIDED")
+            job_doc["tenant_name"] = tenant_name
+            results.append(_candidate_safe_application(app, job_doc))
 
-            results.append({
-                "application_id": app.get("application_id", app.get("_id")),
-                "job_id": job_id,
-                "job_title": job_doc.get("title", "Role Application"),
-                "location": job_doc.get("location", "Remote"),
-                "tenant_name": tenant_name,
-                "candidate_name": app.get("candidate_name", ""),
-                "status": app.get("status", "PENDING_UPLOAD"),
-                "decision": decision,
-                "phase1_status": app.get("phase1_status", "NOT_STARTED"),
-                "phase2_status": app.get("phase2_status", "NOT_STARTED"),
-                "phase3_status": app.get("phase3_status", "NOT_STARTED"),
-                "phase4_status": app.get("phase4_status", "NOT_STARTED"),
-                "created_at": app.get("created_at"),
-                "updated_at": app.get("updated_at"),
-                "has_feedback": bool(app.get("candidate_feedback") or decision in ("SHORTLISTED", "REJECTED", "CONFIRMED_REJECT")),
-            })
-
-    return _response(200, {"applications": results, "total": len(results)})
+    return _response(200, {"applications": results, "total": total, "limit": limit, "skip": skip})
 
 
 def _get_resume_download_url(event: dict) -> dict:
@@ -1997,11 +2108,24 @@ def _get_resume_download_url(event: dict) -> dict:
                 "code": "FORBIDDEN",
             })
 
-        app = db["applications"].find_one({
-            "job_id": job_id,
-            "tenant_id": tenant_id,
-            "$or": [{"candidate_id": candidate_id}, {"_id": candidate_id}, {"application_id": candidate_id}],
-        })
+        # Application IDs are unique and are preferred by current clients.  Older
+        # callers may still send candidate_id, which was historically derived from
+        # a display name and is not globally unique; reject ambiguous matches rather
+        # than selecting an arbitrary candidate's resume.
+        app_scope = {"job_id": job_id, "tenant_id": tenant_id}
+        app = db["applications"].find_one({**app_scope, "_id": candidate_id})
+        if not app:
+            app = db["applications"].find_one({**app_scope, "application_id": candidate_id})
+        if not app:
+            candidate_matches = list(
+                db["applications"].find({**app_scope, "candidate_id": candidate_id}).limit(2)
+            )
+            if len(candidate_matches) > 1:
+                return _response(409, {
+                    "error": "Candidate identifier is ambiguous; use application_id.",
+                    "code": "AMBIGUOUS_CANDIDATE_ID",
+                })
+            app = candidate_matches[0] if candidate_matches else None
         if not app:
             return _response(404, {"error": "Candidate application not found."})
 
@@ -2022,8 +2146,9 @@ def _get_resume_download_url(event: dict) -> dict:
 
     return _response(200, {
         "job_id": job_id,
-        "candidate_id": candidate_id,
+        "candidate_id": app.get("candidate_id", candidate_id),
         "application_id": app.get("application_id", app.get("_id")),
+        "resume_version": app.get("current_resume_version"),
         "download_url": presigned_url,
         "expires_in_seconds": 900,
     })
@@ -2035,6 +2160,7 @@ _ROUTES = {
     # ── Recruiter Workspace (Protected — requires Cognito JWT) ────────────────
     ("GET",    "/me"):                                             _get_me,
     ("POST",   "/tenants"):                                        _post_tenant,
+    ("POST",   "/recruiter/onboarding/tenant"):                    _post_recruiter_onboarding,
     ("POST",   "/tenants/{tenant_id}/jobs"):                       _post_job,
     ("GET",    "/tenants/{tenant_id}/jobs"):                       _get_jobs,
     ("GET",    "/tenants/{tenant_id}/jobs/{job_id}"):              _get_job,
@@ -2066,6 +2192,9 @@ _ROUTES = {
     ("GET",    "/jobs/{job_id}/applications/{application_id}/status"): _get_candidate_application_status,
     ("GET",    "/jobs/{job_id}/applications/{application_id}/feedback"): _get_candidate_feedback,
     ("GET",    "/candidate/applications"):                         _get_candidate_applications,
+    ("POST",   "/candidate/jobs/{job_id}/applications"):           _post_candidate_application,
+    ("GET",    "/candidate/applications/{application_id}"):        _get_candidate_application,
+    ("GET",    "/candidate/applications/{application_id}/feedback"):_get_owned_candidate_feedback,
     ("GET",    "/jobs/{job_id}/candidates/{candidate_id}/resume-url"): _get_resume_download_url,
 }
 

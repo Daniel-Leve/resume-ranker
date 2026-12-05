@@ -119,8 +119,6 @@ components:
           type: string
         job_id:
           type: string
-        candidate_name:
-          type: string
         status:
           type: string
           enum: [PENDING_UPLOAD, UPLOADED, PROCESSING, INDEXED, ARCHIVED, FAILED]
@@ -327,7 +325,125 @@ components:
           type: string
           format: date-time
 
+    PublicJobSummary:
+      type: object
+      required: [job_id, title, description, status]
+      additionalProperties: false
+      properties:
+        job_id: {type: string}
+        title: {type: string}
+        description: {type: string}
+        location: {type: string, nullable: true}
+        status: {type: string, enum: [OPEN]}
+        created_at: {type: string, format: date-time, nullable: true}
+        tenant_name: {type: string}
+
+    PublicJobList:
+      type: object
+      required: [jobs, total, limit, skip]
+      properties:
+        jobs:
+          type: array
+          items: {$ref: '#/components/schemas/PublicJobSummary'}
+        total: {type: integer, minimum: 0}
+        limit: {type: integer, minimum: 1, maximum: 50}
+        skip: {type: integer, minimum: 0}
+
+    ApplicationCreated:
+      type: object
+      required: [application_id, candidate_access_token, upload_url, upload_expires_in_seconds, s3_key, instructions]
+      properties:
+        application_id: {type: string}
+        candidate_access_token: {type: string, description: Store securely; it is not a Cognito token.}
+        upload_url: {type: string, format: uri}
+        upload_expires_in_seconds: {type: integer}
+        s3_key: {type: string, description: Opaque upload destination; never render as a public URL.}
+        instructions: {type: string}
+
+    ApplicationList:
+      type: object
+      required: [job_id, total, limit, skip, applications]
+      properties:
+        job_id: {type: string}
+        total: {type: integer}
+        limit: {type: integer}
+        skip: {type: integer}
+        applications:
+          type: array
+          items: {$ref: '#/components/schemas/ApplicationRecruiterDetail'}
+
+    CandidateApplicationSummary:
+      type: object
+      required: [application_id, job_id, job_title, status, decision, phase1_status, phase2_status, phase3_status, phase4_status, has_feedback]
+      properties:
+        application_id: {type: string}
+        job_id: {type: string}
+        job_title: {type: string}
+        location: {type: string, nullable: true}
+        tenant_name: {type: string}
+        candidate_name: {type: string}
+        status: {type: string}
+        decision: {type: string}
+        phase1_status: {type: string}
+        phase2_status: {type: string}
+        phase3_status: {type: string}
+        phase4_status: {type: string}
+        created_at: {type: string, format: date-time, nullable: true}
+        updated_at: {type: string, format: date-time, nullable: true}
+        has_feedback: {type: boolean}
+
+    CandidateApplicationList:
+      type: object
+      required: [applications, total]
+      properties:
+        applications:
+          type: array
+          items: {$ref: '#/components/schemas/CandidateApplicationSummary'}
+        total: {type: integer, minimum: 0}
+
+    ResumeDownloadUrl:
+      type: object
+      required: [job_id, candidate_id, application_id, download_url, expires_in_seconds]
+      properties:
+        job_id: {type: string}
+        candidate_id: {type: string}
+        application_id: {type: string}
+        resume_version: {type: integer, nullable: true}
+        download_url: {type: string, format: uri}
+        expires_in_seconds: {type: integer, example: 900}
+
 paths:
+  /jobs:
+    get:
+      summary: List publicly visible open jobs
+      description: >
+        Public marketplace listing. Only OPEN jobs are returned. The response is
+        allowlisted and excludes tenant IDs, application counts, screening data,
+        candidate data and internal job fields.
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema: {type: string}
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 50, default: 20}
+        - name: skip
+          in: query
+          required: false
+          schema: {type: integer, minimum: 0, default: 0}
+      responses:
+        '200':
+          description: Bounded public job page.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicJobList'}
+        '400':
+          description: Invalid pagination input.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
   /me:
     get:
       summary: Get Authenticated User Identity & Tenants
@@ -367,6 +483,15 @@ paths:
       responses:
         '201':
           description: Tenant created successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tenant_id, name, role]
+                properties:
+                  tenant_id: {type: string}
+                  name: {type: string}
+                  role: {type: string, enum: [ADMIN]}
         '400':
           description: Missing or invalid tenant name.
 
@@ -385,6 +510,15 @@ paths:
       responses:
         '200':
           description: List of jobs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs]
+                properties:
+                  jobs:
+                    type: array
+                    items: {$ref: '#/components/schemas/JobRecruiter'}
         '403':
           description: Forbidden (not a member of this tenant).
     post:
@@ -413,6 +547,17 @@ paths:
       responses:
         '201':
           description: Job created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id, tenant_id, title, final_shortlisted_candidates_count, status]
+                properties:
+                  job_id: {type: string}
+                  tenant_id: {type: string}
+                  title: {type: string}
+                  final_shortlisted_candidates_count: {type: integer, minimum: 1}
+                  status: {type: string, enum: [OPEN]}
         '403':
           description: Forbidden (requires ADMIN role).
 
@@ -490,6 +635,9 @@ paths:
       responses:
         '200':
           description: Updated job.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JobRecruiter'}
         '403':
           description: Forbidden (requires ADMIN role).
     delete:
@@ -540,6 +688,9 @@ paths:
       responses:
         '200':
           description: Paginated applications list.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApplicationList'}
     post:
       summary: Submit Candidate Application
       description: Public candidate submission. Creates application and returns S3 presigned upload URL for PDF.
@@ -562,6 +713,9 @@ paths:
       responses:
         '201':
           description: Application registered, upload URL returned.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApplicationCreated'}
         '409':
           description: Job is CLOSED or ARCHIVED.
 
@@ -616,7 +770,7 @@ paths:
   /jobs/{job_id}/applications/{application_id}/status:
     get:
       summary: Candidate Application Status
-      description: Public status check for candidate using their application ID. No auth required.
+      description: Legacy token-based status check. Supply the application-specific token in X-Application-Token; use the authenticated candidate-owned route for new applications.
       parameters:
         - name: job_id
           in: path
@@ -628,6 +782,10 @@ paths:
           required: true
           schema:
             type: string
+        - name: X-Application-Token
+          in: header
+          required: true
+          schema: {type: string}
       responses:
         '200':
           description: Public applicant processing status.
@@ -637,6 +795,8 @@ paths:
                 $ref: '#/components/schemas/ApplicationPublicStatus'
         '404':
           description: Application not found.
+        '401': {description: Application access token required.}
+        '403': {description: Invalid application access token.}
 
   /jobs/{job_id}/screening:
     post:
@@ -653,6 +813,17 @@ paths:
       responses:
         '202':
           description: Screening queued successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [screening_run_id, status, eligible_candidate_count, final_shortlisted_candidates_count, message]
+                properties:
+                  screening_run_id: {type: string}
+                  status: {type: string, enum: [QUEUED]}
+                  eligible_candidate_count: {type: integer}
+                  final_shortlisted_candidates_count: {type: integer}
+                  message: {type: string}
         '409':
           description: Conflict (no indexed applications or run already active).
 
@@ -970,3 +1141,136 @@ paths:
           description: Application not found or feedback not generated.
         '409':
           description: Application evaluation is still underway (decision pending).
+
+  /candidate/applications:
+    get:
+      summary: List applications owned by the authenticated candidate
+      description: >
+        Requires a Cognito JWT. Ownership is derived exclusively from the verified
+        subject and candidate-safe summaries omit recruiter reports, scores,
+        rubric weights and notes. This route is mapped for contract parity, but
+        its end-to-end workflow remains pending F1.2 because public application
+        creation cannot reliably receive verified claims behind a public gateway route.
+      security:
+        - CognitoAuth: []
+      responses:
+        '200':
+          description: Candidate-owned application summaries.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CandidateApplicationList'}
+        '401':
+          description: Authentication required.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+
+  /candidate/jobs/{job_id}/applications:
+    post:
+      summary: Create an application owned by the authenticated candidate
+      security: [{CognitoAuth: []}]
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [candidate_name]
+              properties:
+                candidate_name: {type: string}
+      responses:
+        '201':
+          description: Application created with ownership derived from the verified JWT subject.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ApplicationCreated'}}}
+        '401': {description: Authentication required.}
+        '404': {description: Job not found.}
+        '409': {description: Job is not accepting applications.}
+
+  /candidate/applications/{application_id}:
+    get:
+      summary: Get a candidate-owned application status
+      security: [{CognitoAuth: []}]
+      parameters:
+        - name: application_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: Candidate-safe status and decision fields only.
+          content: {application/json: {schema: {$ref: '#/components/schemas/CandidateApplicationSummary'}}}
+        '401': {description: Authentication required.}
+        '404': {description: Application not found or not owned by caller.}
+
+  /candidate/applications/{application_id}/feedback:
+    get:
+      summary: Get feedback for a candidate-owned application
+      security: [{CognitoAuth: []}]
+      parameters:
+        - name: application_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200': {description: Candidate-safe feedback or shortlisted message.}
+        '401': {description: Authentication required.}
+        '404': {description: Application not found or not owned by caller.}
+        '409': {description: Final decision pending.}
+
+  /recruiter/onboarding/tenant:
+    post:
+      summary: Explicitly create a recruiter's first tenant
+      description: >
+        An authenticated identity explicitly opts into a recruiter principal and
+        receives ADMIN membership only in its newly created tenant. Candidate
+        signup does not call this operation and cannot use POST /tenants as a bypass.
+      security: [{CognitoAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string}
+      responses:
+        '201': {description: Tenant and ADMIN membership created.}
+        '400': {description: Name is required.}
+        '401': {description: Authentication required.}
+
+  /jobs/{job_id}/candidates/{candidate_id}/resume-url:
+    get:
+      summary: Get a temporary recruiter resume download URL
+      description: >
+        Requires MEMBER membership in the job's tenant. `candidate_id` accepts an
+        application identifier for an unambiguous lookup; ambiguous legacy
+        name-derived candidate IDs are rejected. The URL is scoped to the current
+        resume version and expires after 900 seconds.
+      security:
+        - CognitoAuth: []
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: {type: string}
+        - name: candidate_id
+          in: path
+          required: true
+          description: Prefer the application ID returned by the application API.
+          schema: {type: string}
+      responses:
+        '200':
+          description: Short-lived presigned S3 GET URL.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResumeDownloadUrl'}
+        '400': {description: Missing path parameter.}
+        '403': {description: Caller is not a tenant member.}
+        '404': {description: "Job, application, or resume file not found."}
+        '409': {description: Legacy candidate identifier matches more than one application.}

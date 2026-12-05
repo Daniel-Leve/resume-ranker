@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { useParams, useNavigate, useSearchParams } from "react-router-dom";
+import React from "react";
+import { useParams, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   CheckCircle2,
@@ -17,7 +17,6 @@ import {
 } from "lucide-react";
 import { candidateApi } from "../../lib/api";
 import { Button } from "../../components/ui/button";
-import { Input } from "../../components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "../../components/ui/card";
 import { Badge } from "../../components/ui/badge";
 import { LoadingSpinner } from "../../components/shared/LoadingSpinner";
@@ -25,11 +24,7 @@ import { EmptyState } from "../../components/shared/EmptyState";
 
 export const CandidateFeedbackPage: React.FC = () => {
   const { jobId, applicationId } = useParams<{ jobId: string; applicationId: string }>();
-  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-
-  const [accessTokenInput, setAccessTokenInput] = useState(searchParams.get("token") || "");
-  const [submittedToken, setSubmittedToken] = useState(searchParams.get("token") || "");
 
   const {
     data: feedback,
@@ -38,8 +33,8 @@ export const CandidateFeedbackPage: React.FC = () => {
     error,
     refetch,
   } = useQuery({
-    queryKey: ["candidate-feedback", jobId, applicationId, submittedToken],
-    queryFn: () => candidateApi.getApplicationFeedback(jobId!, applicationId!, submittedToken || undefined),
+    queryKey: ["candidate-feedback", jobId, applicationId],
+    queryFn: () => candidateApi.getApplicationFeedback(jobId!, applicationId!),
     enabled: Boolean(jobId && applicationId),
     retry: false,
   });
@@ -109,31 +104,13 @@ export const CandidateFeedbackPage: React.FC = () => {
             <div className="mx-auto h-12 w-12 bg-rose-100 rounded-full flex items-center justify-center mb-2">
               <AlertTriangle className="h-6 w-6 text-rose-600" />
             </div>
-            <CardTitle className="text-xl font-bold text-slate-900">
-              Access Token Required
-            </CardTitle>
+            <CardTitle className="text-xl font-bold text-slate-900">Unable to load feedback</CardTitle>
             <CardDescription className="text-slate-500">
-              Please enter your candidate access token received during submission to unlock this report.
+              Sign in with the candidate account that submitted this application, then try again.
             </CardDescription>
           </CardHeader>
-          <CardContent className="max-w-md mx-auto space-y-4">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                setSubmittedToken(accessTokenInput.trim());
-              }}
-              className="space-y-3"
-            >
-              <Input
-                placeholder="Paste Candidate Access Token..."
-                value={accessTokenInput}
-                onChange={(e) => setAccessTokenInput(e.target.value)}
-                className="font-mono text-sm"
-              />
-              <Button type="submit" className="w-full bg-indigo-600 hover:bg-indigo-500 text-white">
-                Unlock Feedback
-              </Button>
-            </form>
+          <CardContent className="max-w-md mx-auto">
+            <Button onClick={() => refetch()} className="w-full bg-indigo-600 hover:bg-indigo-500 text-white">Try again</Button>
           </CardContent>
         </Card>
       )}

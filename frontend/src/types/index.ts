@@ -1,142 +1,25 @@
-export interface Job {
-  job_id: string;
-  tenant_id?: string;
-  tenant_name?: string;
-  title: string;
-  location?: string;
-  description: string;
-  status: "OPEN" | "ACTIVE" | "CLOSED" | "ARCHIVED" | string;
-  created_at: string;
-  application_count?: number;
-  final_shortlisted_candidates_count?: number;
-  rubric_status?: "NONE" | "DRAFT" | "APPROVED" | string;
-  rubric?: Rubric;
-}
-
-export interface Criterion {
-  criterion_id: string;
-  title?: string;
-  description: string;
-  type: "must" | "nice" | "must_have" | "nice_to_have" | string;
-  weight: number;
-  keywords?: string[];
-}
-
+export type TenantRole = "ADMIN" | "MEMBER";
+export type JobStatus = "OPEN" | "ACTIVE" | "CLOSED" | "ARCHIVED";
+export interface Job { job_id: string; tenant_id?: string; title: string; description: string; status: JobStatus; created_at?: string; location?: string | null; application_count?: number; final_shortlisted_candidates_count?: number; rubric_status?: string; }
+export interface PublicJob extends Pick<Job, "job_id" | "title" | "description" | "status" | "created_at" | "location"> { tenant_name: string; tenant_id?: string; rubric_status?: string; }
+export interface TenantMembership { tenant_id: string; name: string; role: TenantRole; status: string; }
+export interface UserProfile { user_sub: string; email: string; username: string; tenants: TenantMembership[]; }
+export interface ResumeVersion { version: number; s3_resume_key?: string; uploaded_at?: string; status?: string; }
+export interface CandidateApplication { application_id: string; job_id: string; candidate_id?: string; candidate_name: string; status: string; decision?: string; phase1_status?: string; phase2_status?: string; phase3_status?: string; phase4_status?: string; created_at?: string; updated_at?: string; current_resume_version?: number; resume_versions?: ResumeVersion[]; job_title?: string; location?: string | null; tenant_name?: string; has_feedback?: boolean; }
+export interface ApplicationList { job_id: string; total: number; limit: number; skip: number; applications: CandidateApplication[]; }
+export interface CandidateApplicationList { total: number; limit?: number; skip?: number; applications: CandidateApplication[]; }
+export interface ApplicationCreated { application_id: string; candidate_access_token: string; upload_url: string; upload_expires_in_seconds: number; s3_key: string; instructions: string; }
+export interface Criterion { criterion_id: string; title?: string; description: string; type: string; weight: number; keywords?: string[]; verification_guidance?: string; }
+export interface Rubric { job_id: string; tenant_id: string; version: string; status: "DRAFT" | "APPROVED"; criteria: Criterion[]; approved_at?: string; approved_by?: string; updated_at?: string; }
 export type RubricCriterion = Criterion;
-
-export interface Rubric {
-  job_id: string;
-  tenant_id: string;
-  version: string;
-  status: "DRAFT" | "APPROVED";
-  criteria: Criterion[];
-  approved_at?: string;
-  approved_by_sub?: string;
-  created_at?: string;
-  updated_at?: string;
-}
-
-export interface CandidateApplication {
-  application_id: string;
-  job_id: string;
-  job_title?: string;
-  location?: string;
-  tenant_name?: string;
-  candidate_id?: string;
-  candidate_name: string;
-  status: string;
-  decision?: string;
-  phase1_status?: string;
-  phase2_status?: string;
-  phase3_status?: string;
-  phase4_status?: string;
-  created_at: string;
-  updated_at?: string;
-  has_feedback?: boolean;
-  score?: number;
-  rank?: number;
-  s3_resume_key?: string;
-  strengths?: string[];
-  gaps?: string[];
-  flag_reasons?: string[];
-}
-
-export interface CandidateFeedback {
-  application_id: string;
-  job_id: string;
-  candidate_name?: string;
-  decision: "SHORTLISTED" | "REJECTED" | "NEEDS_REVIEW" | "PENDING" | string;
-  status?: string;
-  message?: string;
-  strengths?: string[];
-  gaps?: string[];
-  recommendations?: string[];
-}
-
-export interface ReviewQueueItem {
-  review_id: string;
-  job_id: string;
-  application_id: string;
-  candidate_id: string;
-  candidate_name: string;
-  status: "NEEDS_REVIEW" | "PROMOTED" | "CONFIRMED_REJECT" | "FIXED_RUBRIC" | string;
-  reason: string;
-  score?: number;
-  flag_reasons?: string[];
-  evidence_excerpt?: string;
-  created_at: string;
-  reviewer_notes?: string;
-}
-
-export interface CriteriaEvaluation {
-  criterion_id: string;
-  title?: string;
-  type?: "must" | "nice" | "must_have" | "nice_to_have" | string;
-  score?: number;
-  evidence_quote?: string;
-  reasoning?: string;
-}
-
-export interface CandidateReport {
-  candidate_id: string;
-  application_id?: string;
-  candidate_name: string;
-  job_id: string;
-  rerank_rank?: number;
-  rerank_score?: number;
-  final_score?: number;
-  decision?: string;
-  match_matrix?: Array<{
-    criterion_id: string;
-    description: string;
-    type: "must" | "nice" | string;
-    weight: number;
-    status: string;
-    quotes: string[];
-    sections: string[];
-  }>;
-  criteria_evaluations?: CriteriaEvaluation[];
-  strengths?: string[];
-  gaps?: string[];
-  risks?: string[];
-  interview_questions?: Array<any>;
-}
-
-export interface TenantMember {
-  user_sub: string;
-  tenant_id: string;
-  role: "ADMIN" | "MEMBER";
-  created_at?: string;
-}
-
-export interface UserProfile {
-  user_sub: string;
-  email: string;
-  username: string;
-  tenants: Array<{
-    tenant_id: string;
-    name: string;
-    role: "ADMIN" | "MEMBER";
-    status: string;
-  }>;
-}
+export interface MatchedChunk { chunk_id: string; section?: string; excerpt?: string; }
+export interface RequirementAlignment { requirement: string; status: string; supporting_chunks?: string[]; evidence_excerpts?: string[]; rationale?: string; }
+export interface RankingExplanation { candidate_id?: string; rerank_rank?: number; rerank_score?: number; summary?: string; matched_sections?: string[]; supporting_evidence?: MatchedChunk[]; requirement_alignment?: RequirementAlignment[]; evidence_gaps?: string[]; limitations?: string[]; explanation_version?: string; }
+export interface ScreeningCandidate { candidate_id: string; application_id?: string; candidate_name?: string; rerank_rank?: number; rerank_score?: number; rank_change?: number; phase2?: { hybrid_score?: number; lexical_rank?: number; vector_rank?: number; matched_chunks?: MatchedChunk[] }; explanation?: RankingExplanation; }
+export interface ScreeningRun { screening_run_id: string; job_id: string; tenant_id?: string; status: string; phase2_status?: string; phase3_status?: string; phase4_status?: string; eligible_candidate_count?: number; candidate_count?: number; candidates?: ScreeningCandidate[]; processing_time_sec?: number; created_at?: string; completed_at?: string; }
+export interface ScreeningStatus { job_id: string; screening_run_status: string; target_shortlisted_count: number; candidates_shortlisted: number; candidates_evaluated_phase2: number; total_applications: number; indexed_applications: number; review_queue_pending: number; rubric_status: string; daily_budget?: unknown; }
+export interface CandidateFeedback { application_id: string; job_id: string; decision: string; decision_status?: string; status?: string; message?: string; feedback?: string; feedback_markdown?: string; gaps?: string[]; strengths?: string[]; recommendations?: string[]; what_resume_showed?: string; }
+export interface ReviewQueueItem { review_id?: string; job_id: string; application_id?: string; candidate_id: string; candidate_name?: string; status: string; reason?: string; score?: number; flag_reasons?: string[]; evidence_excerpt?: string; created_at?: string; reviewer_notes?: string; }
+export interface CriteriaEvaluation { criterion_id?: string; title?: string; type?: string; score?: number; evidence_quote?: string; reasoning?: string; }
+export interface CandidateReport { candidate_id: string; application_id?: string; candidate_name?: string; job_id: string; rerank_rank?: number; rerank_score?: number; final_score?: number; decision?: string; match_matrix?: Array<{ criterion_id?: string; description: string; type?: string; weight?: number; status: string; quotes?: string[]; sections?: string[] }>; criteria_evaluations?: CriteriaEvaluation[]; strengths?: string[]; gaps?: string[]; risks?: string[]; interview_questions?: string[]; }
+export interface TenantMember { user_sub: string; tenant_id: string; role: TenantRole; created_at?: string; }

@@ -2,13 +2,15 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { apiFetch } from "./index";
 
 describe("API Client & Portal Authentication Header Injection", () => {
+  const validToken = () => `header.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }))}.signature`;
   beforeEach(() => {
     localStorage.clear();
     vi.restoreAllMocks();
   });
 
   it("attaches recruiter token when calling with portal: 'recruiter'", async () => {
-    localStorage.setItem("recruitai_recruiter_id_token", "recruiter-token-xyz");
+    const token = validToken();
+    localStorage.setItem("recruitai_recruiter_id_token", token);
 
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
       ok: true,
@@ -21,11 +23,12 @@ describe("API Client & Portal Authentication Header Injection", () => {
     expect(fetchSpy).toHaveBeenCalled();
     const calls = fetchSpy.mock.calls[0];
     const headers = calls[1]?.headers as Record<string, string>;
-    expect(headers["Authorization"]).toBe("Bearer recruiter-token-xyz");
+    expect(headers["Authorization"]).toBe(`Bearer ${token}`);
   });
 
   it("attaches candidate token when calling with portal: 'candidate'", async () => {
-    localStorage.setItem("recruitai_candidate_id_token", "candidate-token-abc");
+    const token = validToken();
+    localStorage.setItem("recruitai_candidate_id_token", token);
 
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
       ok: true,
@@ -38,7 +41,15 @@ describe("API Client & Portal Authentication Header Injection", () => {
     expect(fetchSpy).toHaveBeenCalled();
     const calls = fetchSpy.mock.calls[0];
     const headers = calls[1]?.headers as Record<string, string>;
-    expect(headers["Authorization"]).toBe("Bearer candidate-token-abc");
+    expect(headers["Authorization"]).toBe(`Bearer ${token}`);
+  });
+
+  it("does not attach a private token to a public request", async () => {
+    localStorage.setItem("recruitai_candidate_id_token", validToken());
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({ ok: true, status: 200, text: async () => "{}" } as Response);
+    await apiFetch("/jobs", {}, "public");
+    const headers = fetchSpy.mock.calls[0][1]?.headers as Record<string, string>;
+    expect(headers["Authorization"]).toBeUndefined();
   });
 
   it("throws ApiError with status and error message on non-2xx responses", async () => {

@@ -23,7 +23,7 @@ export const CandidateDashboardPage: React.FC = () => {
     refetch,
     isFetching,
   } = useQuery({
-    queryKey: ["candidate-applications"],
+    queryKey: ["candidate-applications", candidateUser?.sub],
     queryFn: () => candidateApi.getMyApplications(),
     refetchInterval: 15 * 1000, // Poll every 15s to capture async status updates
   });
@@ -94,7 +94,7 @@ export const CandidateDashboardPage: React.FC = () => {
               Total Applications
             </CardDescription>
             <CardTitle className="text-3xl font-bold text-slate-900">
-              {applications.length}
+              {isError || isLoading ? "—" : applications.length}
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -111,7 +111,7 @@ export const CandidateDashboardPage: React.FC = () => {
               Shortlisted
             </CardDescription>
             <CardTitle className="text-3xl font-bold text-emerald-600">
-              {shortlistedCount}
+              {isError || isLoading ? "—" : shortlistedCount}
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -128,7 +128,7 @@ export const CandidateDashboardPage: React.FC = () => {
               In Review
             </CardDescription>
             <CardTitle className="text-3xl font-bold text-amber-600">
-              {inReviewCount}
+              {isError || isLoading ? "—" : inReviewCount}
             </CardTitle>
           </CardHeader>
           <CardContent>

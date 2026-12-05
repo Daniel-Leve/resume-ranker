@@ -1,24 +1,30 @@
 import { CONFIG } from "../config";
-import { getRecruiterToken, getCandidateToken } from "../auth/cognito";
+import { getValidToken } from "../auth/cognito";
 import type {
   Job,
+  PublicJob,
   Rubric,
   CandidateApplication,
+  ApplicationList,
+  CandidateApplicationList,
+  ApplicationCreated,
   CandidateFeedback,
   ReviewQueueItem,
   CandidateReport,
   TenantMember,
   UserProfile,
+  ScreeningRun,
+  ScreeningStatus,
 } from "../../types";
 
 export interface ApiError extends Error {
   status?: number;
-  data?: any;
+  data?: unknown;
 }
 
 const TENANT_CACHE_KEY = "recruitai_tenant_id";
 
-export async function apiFetch<T = any>(
+export async function apiFetch<T>(
   endpoint: string,
   options: RequestInit = {},
   portal: "recruiter" | "candidate" | "public" = "public"
@@ -37,14 +43,10 @@ export async function apiFetch<T = any>(
 
   // Token attachment based on portal caller
   if (portal === "recruiter") {
-    const token = getRecruiterToken();
+    const token = await getValidToken("recruiter");
     if (token) headers["Authorization"] = `Bearer ${token}`;
   } else if (portal === "candidate") {
-    const token = getCandidateToken();
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-  } else {
-    // If public but user has a token, attach it optionally
-    const token = getCandidateToken() || getRecruiterToken();
+    const token = await getValidToken("candidate");
     if (token) headers["Authorization"] = `Bearer ${token}`;
   }
 
@@ -58,7 +60,7 @@ export async function apiFetch<T = any>(
   }
 
   const text = await response.text();
-  let data: any = {};
+  let data: unknown = {};
   try {
     data = text ? JSON.parse(text) : {};
   } catch {
@@ -67,7 +69,9 @@ export async function apiFetch<T = any>(
 
   if (!response.ok) {
     const error = new Error(
-      data.error || data.message || `HTTP ${response.status}: ${response.statusText}`
+      (typeof data === "object" && data !== null && ("error" in data || "message" in data)
+        ? String((data as { error?: unknown; message?: unknown }).error ?? (data as { message?: unknown }).message)
+        : `HTTP ${response.status}: ${response.statusText}`)
     ) as ApiError;
     error.status = response.status;
     error.data = data;
@@ -94,22 +98,7 @@ export async function getRecruiterTenantId(): Promise<string> {
     console.warn("Failed to fetch /me for tenant:", err);
   }
 
-  // Auto-provision tenant if user has none
-  const newTenant = await apiFetch<{ tenant_id: string }>(
-    "/tenants",
-    {
-      method: "POST",
-      body: JSON.stringify({ name: "My Workspace" }),
-    },
-    "recruiter"
-  );
-
-  if (newTenant?.tenant_id) {
-    localStorage.setItem(TENANT_CACHE_KEY, newTenant.tenant_id);
-    return newTenant.tenant_id;
-  }
-
-  throw new Error("Unable to establish recruiter tenant organization.");
+  throw new Error("No recruiter tenant membership is available. Complete explicit organization onboarding or ask an administrator for access.");
 }
 
 // ---------------- Public Marketplace APIs ----------------
@@ -117,7 +106,7 @@ export async function getRecruiterTenantId(): Promise<string> {
 export const marketplaceApi = {
   getPublicJobs: (query?: string) => {
     const qParam = query ? `?q=${encodeURIComponent(query)}` : "";
-    return apiFetch<{ jobs: Job[]; total: number }>(`/jobs${qParam}`, {}, "public").then((res) => res.jobs || []);
+    return apiFetch<{ jobs: PublicJob[]; total: number; limit: number; skip: number }>(`/jobs${qParam}`, {}, "public").then((res) => res.jobs);
   },
 
   getPublicJob: (jobId: string) => {
@@ -128,12 +117,7 @@ export const marketplaceApi = {
     jobId: string,
     payload: { candidate_name: string; email?: string }
   ) => {
-    return apiFetch<{
-      application_id: string;
-      candidate_access_token: string;
-      upload_url: string;
-      s3_key: string;
-    }>(`/jobs/${jobId}/applications`, {
+    return apiFetch<ApplicationCreated>(`/candidate/jobs/${jobId}/applications`, {
       method: "POST",
       body: JSON.stringify(payload),
     }, "candidate");
@@ -153,35 +137,31 @@ export const marketplaceApi = {
 
 export const candidateApi = {
   getMyApplications: () => {
-    return apiFetch<{ applications: CandidateApplication[]; total: number }>(
+    return apiFetch<CandidateApplicationList>(
       "/candidate/applications",
       {},
       "candidate"
-    ).then((res) => res.applications || []);
+    ).then((res) => res.applications);
   },
 
-  getApplicationStatus: (jobId: string, applicationId: string) => {
-    return apiFetch<any>(
-      `/jobs/${jobId}/applications/${applicationId}/status`,
-      {},
-      "candidate"
-    );
-  },
+  getOwnedApplication: (applicationId: string) =>
+    apiFetch<CandidateApplication>(`/candidate/applications/${applicationId}`, {}, "candidate"),
 
-  getApplicationFeedback: (jobId: string, applicationId: string, token?: string) => {
-    const q = token ? `?token=${encodeURIComponent(token)}` : "";
-    return apiFetch<CandidateFeedback>(
-      `/jobs/${jobId}/applications/${applicationId}/feedback${q}`,
-      {},
-      "candidate"
-    );
-  },
+  getApplicationStatus: (_jobId: string, applicationId: string) =>
+    apiFetch<CandidateApplication>(`/candidate/applications/${applicationId}`, {}, "candidate"),
+
+  getApplicationFeedback: (_jobId: string, applicationId: string) =>
+    apiFetch<CandidateFeedback>(`/candidate/applications/${applicationId}/feedback`, {}, "candidate"),
 };
 
 // ---------------- Recruiter Workspace APIs ----------------
 
 export const recruiterApi = {
   getProfile: () => apiFetch<UserProfile>("/me", {}, "recruiter"),
+
+  createInitialTenant: (name: string) => apiFetch<{ tenant_id: string; name: string; role: "ADMIN" }>(
+    "/recruiter/onboarding/tenant", { method: "POST", body: JSON.stringify({ name }) }, "recruiter"
+  ),
 
   getJobs: async () => {
     const tenantId = await getRecruiterTenantId();
@@ -233,23 +213,17 @@ export const recruiterApi = {
   },
 
   // Pipeline & Screening
-  getApplications: (jobId: string) => {
-    return apiFetch<{ applications: any[]; total: number }>(`/jobs/${jobId}/applications`, {}, "recruiter")
-      .then((res) => (res.applications || []).map((app, idx) => ({
-        application_id: app.application_id || app._id,
-        candidate_id: app.candidate_id || app.application_id,
-        job_id: app.job_id || jobId,
-        candidate_name: app.candidate_name || "Applicant",
-        status: app.status || "PENDING_UPLOAD",
-        decision: app.decision || "UNDECIDED",
-        score: app.hr_report?.final_score ?? app.hr_report?.rerank_score ?? (app.decision === "SHORTLISTED" ? 90 : 0),
-        rank: app.hr_report?.rerank_rank ?? idx + 1,
-        created_at: app.created_at,
-        strengths: app.hr_report?.strengths || [],
-        gaps: app.hr_report?.gaps || [],
-        flag_reasons: app.hr_report?.risks || [],
-      })));
+  getApplications: (jobId: string, page: { limit?: number; skip?: number; status?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (page.limit !== undefined) query.set("limit", String(page.limit));
+    if (page.skip !== undefined) query.set("skip", String(page.skip));
+    if (page.status) query.set("status", page.status);
+    const suffix = query.size ? `?${query}` : "";
+    return apiFetch<ApplicationList>(`/jobs/${jobId}/applications${suffix}`, {}, "recruiter");
   },
+
+  getApplication: (jobId: string, applicationId: string) =>
+    apiFetch<CandidateApplication>(`/jobs/${jobId}/applications/${applicationId}`, {}, "recruiter"),
 
   runScreening: (jobId: string, shortlistCount: number = 5) => {
     return apiFetch<{ screening_run_id: string; status: string }>(`/jobs/${jobId}/screening`, {
@@ -258,15 +232,9 @@ export const recruiterApi = {
     }, "recruiter");
   },
 
-  getScreeningStatus: (jobId: string) => {
-    return apiFetch<{
-      status: string;
-      phase3_status?: string;
-      phase4_status?: string;
-      eligible_candidate_count?: number;
-      final_shortlisted_candidates_count?: number;
-    }>(`/jobs/${jobId}/screening-status`, {}, "recruiter");
-  },
+  getScreeningStatus: (jobId: string) => apiFetch<ScreeningStatus>(`/jobs/${jobId}/screening-status`, {}, "recruiter"),
+  getScreeningResults: (jobId: string) => apiFetch<ScreeningRun>(`/jobs/${jobId}/screening-results`, {}, "recruiter"),
+  getScreeningRun: (screeningRunId: string) => apiFetch<ScreeningRun>(`/screening-runs/${screeningRunId}`, {}, "recruiter"),
 
   getCandidateReport: (jobId: string, candidateId: string) => {
     return apiFetch<CandidateReport>(`/jobs/${jobId}/candidates/${candidateId}/report`, {}, "recruiter");

@@ -5,7 +5,7 @@
 The AI Resume Screening SaaS backend provides a multi-tenant REST API designed for two distinct user workflows:
 
 1. **Recruiter Workspace (Protected):** Requires an Amazon Cognito JWT (`Authorization: Bearer <token>`). Every request strictly verifies tenant membership and role permissions (`ADMIN` vs `MEMBER`) against trusted MongoDB records.
-2. **Candidate Application Portal (Public):** Does **not** require authentication. Candidates view published job details, submit applications, obtain presigned S3 URLs, and check processing status without access to recruiter functions, tenant identifiers, screening scores, or other applicants.
+2. **Candidate Application Portal:** Marketplace browsing, job detail, application creation, upload and legacy status tracking are public. Candidate-owned listing is Cognito-protected, but remains **pending F1.2**: the public application-creation route cannot receive API Gateway verified claims, so it cannot yet reliably establish `candidate_user_sub`. Candidate-facing responses never include recruiter reports, screening scores, rubric weights, tenant IDs or recruiter notes.
 
 ---
 
@@ -44,17 +44,39 @@ The AI Resume Screening SaaS backend provides a multi-tenant REST API designed f
 | `POST` | `/jobs/{job_id}/screening` | `ADMIN` | Triggers Phase 2+3+4 screening for all indexed applications. |
 | `GET` | `/jobs/{job_id}/screening-results` | `MEMBER` | Gets latest screening results with rankings and Phase 4 explanations. |
 | `GET` | `/screening-runs/{screening_run_id}` | `MEMBER` | Gets specific screening run by ID with tenant isolation verification. |
+| `GET` | `/jobs/{job_id}/candidates/{candidate_id}/resume-url` | `MEMBER` | Returns a 900-second presigned PDF GET URL for an application in the owning tenant. Prefer `application_id`; ambiguous legacy candidate IDs return `409`. |
 | `GET` | `/tenants/{tenant_id}/members` | `MEMBER` | Lists all team members belonging to the tenant. |
 | `POST` | `/tenants/{tenant_id}/members` | `ADMIN` | Adds or updates a team member (`user_sub`, `role: "ADMIN" | "MEMBER"`). |
 | `DELETE` | `/tenants/{tenant_id}/members/{user_sub}` | `ADMIN` | Revokes organization membership for a user (with sole admin protection). |
 
-### Candidate Application Portal (Public)
+### Candidate Application Portal
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
+| `GET` | `/jobs?q=&limit=&skip=` | Public | Bounded marketplace page of allowlisted `OPEN` job fields only. `limit` is 1–50; invalid pagination returns `400`. |
 | `GET` | `/jobs/{job_id}` | Public | Public job description for candidate application portal. Strips tenant data. |
 | `POST` | `/jobs/{job_id}/applications` | Public | Submits application and returns S3 presigned PUT URL for resume PDF. |
-| `GET` | `/jobs/{job_id}/applications/{application_id}/status` | Public | Candidate checks upload & indexing status using private `application_id`. |
+| `GET` | `/jobs/{job_id}/applications/{application_id}/status` | Legacy application token | Legacy status check using `X-Application-Token`; knowing an ID is not sufficient. New authenticated applications use `/candidate/applications/{application_id}`. |
+| `POST` | `/candidate/jobs/{job_id}/applications` | Candidate Cognito JWT | Creates an application owned by the verified `sub`; the caller cannot supply ownership. |
+| `GET` | `/candidate/applications/{application_id}` | Candidate Cognito JWT | Candidate-safe status only when `candidate_user_sub` matches the verified `sub`. |
+| `GET` | `/candidate/applications/{application_id}/feedback` | Candidate Cognito JWT | Candidate-safe feedback only when ownership matches; preserves 409 while decision is pending. |
+| `POST` | `/recruiter/onboarding/tenant` | Cognito JWT | Explicitly opts into recruiter onboarding and creates the caller's first tenant/Admin membership. |
+| `GET` | `/jobs/{job_id}/applications/{application_id}/feedback` | Application access token or owning recruiter | Candidate-safe feedback after a final decision. It is not a candidate-Cognito route yet. |
+| `GET` | `/candidate/applications` | Cognito JWT | Subject-scoped candidate summaries. **Mapped but pending F1.2 ownership completion; do not present as a completed workflow.** |
+
+### Error contract
+
+Handler errors use `{"error":"…","code":"OPTIONAL_CODE"}`. API Gateway authorizer/routing failures may instead use `{"message":"Unauthorized"}` or `{"message":"Missing Authentication Token"}`. Clients must use HTTP status before attempting to interpret error fields; an empty array in a successful `200` is distinct from an error.
+
+| Status | Meaning in this API |
+|---|---|
+| `400` | Missing/invalid request data or invalid pagination. |
+| `401` | Missing/invalid application credential or handler authentication context. API Gateway may reject earlier. |
+| `403` | Verified identity lacks tenant membership/role, or candidate access token is invalid. |
+| `404` | Routed resource, job, application, run, report, or resume is absent. |
+| `409` | Job lifecycle conflict, duplicate/active screening conflict, pending decision, or ambiguous legacy candidate ID. |
+| `429` | Not emitted by the handler today; may be returned by API Gateway/WAF if configured in future. |
+| `5xx` | Handler/infrastructure failure. Handler returns `{"error":"Internal server error."}` for uncaught exceptions. |
 
 ---
 

@@ -12,6 +12,7 @@ Tests covering:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from unittest.mock import MagicMock, patch
@@ -296,6 +297,7 @@ def test_get_candidate_application_status_public():
         "phase1_status": "SUCCEEDED",
         "phase2_status": "INDEXING",
         "created_at": "2026-10-02T10:00:00Z",
+        "candidate_access_token_hash": hashlib.sha256(b"test-access-token").hexdigest(),
     }
 
     event = _make_event(
@@ -303,6 +305,7 @@ def test_get_candidate_application_status_public():
         "/jobs/{job_id}/applications/{application_id}/status",
         path_params={"job_id": "job_01", "application_id": "app_100"},
     )
+    event["headers"] = {"X-Application-Token": "test-access-token"}
     with _patch_mongo(cols):
         resp = lambda_handler(event, None)
 

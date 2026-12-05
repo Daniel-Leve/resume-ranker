@@ -192,7 +192,7 @@ export const ReviewQueuePage: React.FC = () => {
                       Trigger Reasons
                     </div>
                     <ul className="text-xs text-slate-700 space-y-1 pl-4 list-disc">
-                      {(item.flag_reasons || [item.reason]).map((r: string, ridx: number) => (
+                      {(item.flag_reasons || [item.reason]).filter((r): r is string => Boolean(r)).map((r, ridx) => (
                         <li key={ridx}>{r}</li>
                       ))}
                     </ul>

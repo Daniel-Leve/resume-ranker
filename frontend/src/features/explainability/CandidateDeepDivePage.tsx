@@ -87,11 +87,11 @@ export const CandidateDeepDivePage: React.FC = () => {
 
   const criteriaList =
     report?.criteria_evaluations ||
-    (report?.match_matrix || []).map((m: any) => ({
+    (report?.match_matrix || []).map((m) => ({
       criterion_id: m.criterion_id,
       title: m.description || m.criterion_id,
       type: m.type,
-      score: m.status === "PASS" ? 100 : m.status === "PARTIAL" ? 60 : 0,
+      score: undefined,
       evidence_quote: (m.quotes && m.quotes[0]) || undefined,
       reasoning: m.status ? `Evaluation status: ${m.status}` : undefined,
     }));
@@ -295,7 +295,7 @@ export const CandidateDeepDivePage: React.FC = () => {
               {/* Tab: Criteria Breakdown */}
               <TabsContent value="criteria" className="space-y-4 pt-4">
                 {criteriaList.length > 0 ? (
-                  criteriaList.map((evalItem: any, idx: number) => (
+                  criteriaList.map((evalItem, idx: number) => (
                     <Card key={idx} className="border-slate-200/80 shadow-sm">
                       <CardHeader className="p-4 pb-2">
                         <div className="flex items-start justify-between gap-3">
@@ -312,7 +312,7 @@ export const CandidateDeepDivePage: React.FC = () => {
                           </div>
                           <div className="text-right">
                             <span className="text-sm font-bold font-mono text-slate-800">
-                              {evalItem.score != null ? `${Math.round(evalItem.score)}%` : "N/A"}
+                              {evalItem.score != null ? String(evalItem.score) : "Not provided"}
                             </span>
                           </div>
                         </div>

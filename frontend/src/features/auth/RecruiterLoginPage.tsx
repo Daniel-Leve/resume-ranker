@@ -8,6 +8,7 @@ import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
 import { Badge } from "../../components/ui/badge";
 import { useToast } from "../../components/ui/toast";
+import { recruiterApi } from "../../lib/api";
 
 export const RecruiterLoginPage: React.FC = () => {
   const { loginRecruiter } = useAuth();
@@ -28,12 +29,13 @@ export const RecruiterLoginPage: React.FC = () => {
     setLoading(true);
     try {
       await loginRecruiter(email, password);
+      const profile = await recruiterApi.getProfile();
       toast({
         title: "Authenticated",
         description: "Welcome to the Recruiter Management Workspace.",
         variant: "default",
       });
-      navigate(from, { replace: true });
+      navigate(profile.tenants?.length ? from : "/recruiter/onboarding", { replace: true });
     } catch (err: any) {
       toast({
         title: "Recruiter Sign In Failed",
