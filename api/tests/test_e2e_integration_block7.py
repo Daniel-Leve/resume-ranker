@@ -828,10 +828,10 @@ class TestOpenApiAndTemplateParity:
     3. docs/openapi.yaml (OpenAPI 3.0.3 paths and methods)
     """
 
-    def test_router_has_exact_34_operations(self):
-        assert len(_ROUTES) == 34, f"Expected 34 registered route operations in router, found {len(_ROUTES)}"
+    def test_router_has_exact_36_operations(self):
+        assert len(_ROUTES) == 36, f"Expected 36 registered route operations in router, found {len(_ROUTES)}"
 
-    def test_openapi_has_exact_34_operations_across_27_paths(self):
+    def test_openapi_has_exact_36_operations_across_29_paths(self):
         openapi_path = os.path.join(os.path.dirname(__file__), "..", "..", "docs", "openapi.yaml")
         assert os.path.isfile(openapi_path), f"OpenAPI file not found at {openapi_path}"
 
@@ -839,7 +839,7 @@ class TestOpenApiAndTemplateParity:
             spec = yaml.safe_load(f)
 
         paths = spec.get("paths", {})
-        assert len(paths) == 27, f"Expected 27 unique paths in docs/openapi.yaml, found {len(paths)}"
+        assert len(paths) == 29, f"Expected 29 unique paths in docs/openapi.yaml, found {len(paths)}"
 
         openapi_operations = set()
         for path_name, methods in paths.items():
@@ -847,8 +847,8 @@ class TestOpenApiAndTemplateParity:
                 if method.lower() in ["get", "post", "patch", "delete", "put"]:
                     openapi_operations.add((method.upper(), path_name))
 
-        assert len(openapi_operations) == 34, (
-            f"Expected 34 total operations in docs/openapi.yaml, found {len(openapi_operations)}: {openapi_operations}"
+        assert len(openapi_operations) == 36, (
+            f"Expected 36 total operations in docs/openapi.yaml, found {len(openapi_operations)}: {openapi_operations}"
         )
 
         router_operations = set(_ROUTES.keys())
@@ -858,7 +858,7 @@ class TestOpenApiAndTemplateParity:
             f"In Router only: {router_operations - openapi_operations}"
         )
 
-    def test_sam_template_has_exact_34_api_events(self):
+    def test_sam_template_has_exact_36_api_events(self):
         template_path = os.path.join(os.path.dirname(__file__), "..", "..", "template.yaml")
         assert os.path.isfile(template_path), f"template.yaml not found at {template_path}"
 
@@ -875,8 +875,8 @@ class TestOpenApiAndTemplateParity:
         )
         parsed_events = set((method.upper(), path) for path, method in api_events)
 
-        assert len(parsed_events) == 34, (
-            f"Expected 34 API events in template.yaml, found {len(parsed_events)}: {parsed_events}"
+        assert len(parsed_events) == 36, (
+            f"Expected 36 API events in template.yaml, found {len(parsed_events)}: {parsed_events}"
         )
 
         router_operations = set(_ROUTES.keys())

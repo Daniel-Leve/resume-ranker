@@ -42,6 +42,8 @@ The AI Resume Screening SaaS backend provides a multi-tenant REST API designed f
 | `GET` | `/jobs/{job_id}/applications/{application_id}` | `MEMBER` | Recruiter detail view of applicant and resume version history. |
 | `DELETE` | `/jobs/{job_id}/applications/{application_id}` | `MEMBER` | Safely archives an application (`status: "ARCHIVED"`). |
 | `POST` | `/jobs/{job_id}/screening` | `ADMIN` | Triggers Phase 2+3+4 screening for all indexed applications. |
+| `POST` | `/jobs/{job_id}/screening-runs/{screening_run_id}/phase4` | `ADMIN` | Starts or resumes bounded Phase 4 assessment for a completed Phase 3 run. Reuses indexed content and never repeats Voyage retrieval or reranking. Requires an approved rubric. |
+| `POST` | `/jobs/{job_id}/screening-runs/{screening_run_id}/decisions/batch` | `ADMIN` | Explicitly confirms up to 50 persisted clear recommendations. The server validates assessment, resume, rubric, tenant, and run provenance and returns per-application partial failures. |
 | `GET` | `/jobs/{job_id}/screening-results` | `MEMBER` | Gets latest screening results with rankings and Phase 4 explanations. |
 | `GET` | `/screening-runs/{screening_run_id}` | `MEMBER` | Gets specific screening run by ID with tenant isolation verification. |
 | `GET` | `/jobs/{job_id}/candidates/{candidate_id}/resume-url` | `MEMBER` | Returns a 900-second presigned PDF GET URL for an application in the owning tenant. Prefer `application_id`; ambiguous legacy candidate IDs return `409`. |

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
-import { Search, Briefcase, MapPin, Building, Calendar, ArrowRight, CheckCircle2 } from "lucide-react";
+import { Search, Briefcase, MapPin, Calendar, ArrowRight, CheckCircle2 } from "lucide-react";
 import { marketplaceApi } from "../../lib/api";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
@@ -10,6 +10,14 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { LoadingSpinner } from "../../components/shared/LoadingSpinner";
 import { EmptyState } from "../../components/shared/EmptyState";
 import { formatDate } from "../../lib/utils";
+
+const previewDescription = (description?: string) => (description || "No job description provided.")
+  .replace(/```[\s\S]*?```/g, "")
+  .replace(/!?(?:\[[^\]]*\]\([^)]*\))/g, "")
+  .replace(/(^|\s)[#>*_`~]+/g, "$1")
+  .replace(/\*\*|__/g, "")
+  .replace(/\s+/g, " ")
+  .trim();
 
 export const JobMarketplacePage: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState("");
@@ -32,14 +40,11 @@ export const JobMarketplacePage: React.FC = () => {
       {/* Hero Banner */}
       <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 px-8 py-12 text-white shadow-xl border border-slate-800">
         <div className="relative z-10 max-w-2xl space-y-4">
-          <Badge className="bg-indigo-500/20 text-indigo-300 border-indigo-500/30 font-medium px-3 py-1">
-            Verified Opportunities
-          </Badge>
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
-            Find your next career move powered by AI matching.
+            Find your next opportunity.
           </h1>
           <p className="text-slate-300 text-base sm:text-lg">
-            Browse requisitions from leading teams. Get transparent, evidence-grounded feedback on every submission.
+            Browse open positions and apply with your RecruitAI candidate account.
           </p>
 
           <form onSubmit={handleSearchSubmit} className="pt-2 flex flex-col sm:flex-row gap-3">
@@ -63,7 +68,7 @@ export const JobMarketplacePage: React.FC = () => {
       {/* Jobs Listing Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Open Requisitions</h2>
+          <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Open positions</h2>
           <p className="text-sm text-slate-500 mt-1">
             Showing {jobs.length} {jobs.length === 1 ? "position" : "positions"} open for applications
           </p>
@@ -121,14 +126,10 @@ export const JobMarketplacePage: React.FC = () => {
                       {job.title}
                     </CardTitle>
                     <div className="flex flex-wrap items-center gap-3 mt-2 text-sm text-slate-500">
-                      <span className="flex items-center gap-1.5 font-medium text-slate-700">
-                        <Building className="h-4 w-4 text-slate-400" />
-                        {job.tenant_id ? "Verified Tenant" : "Direct Hire"}
-                      </span>
-                      <span className="flex items-center gap-1.5">
+                      {job.location && <span className="flex items-center gap-1.5">
                         <MapPin className="h-4 w-4 text-slate-400" />
-                        {job.location || "Location not provided"}
-                      </span>
+                        {job.location}
+                      </span>}
                       {job.created_at && (
                         <span className="flex items-center gap-1.5 text-xs text-slate-400">
                           <Calendar className="h-3.5 w-3.5" />
@@ -144,7 +145,7 @@ export const JobMarketplacePage: React.FC = () => {
               </CardHeader>
               <CardContent className="flex-1 pb-4">
                 <p className="text-sm text-slate-600 line-clamp-3 leading-relaxed">
-                  {job.description || "No job description provided."}
+                  {previewDescription(job.description)}
                 </p>
                 {job.rubric_status === "APPROVED" && (
                   <div className="mt-3 flex items-center gap-1.5 text-xs text-teal-700 bg-teal-50 px-2.5 py-1 rounded-md w-fit">

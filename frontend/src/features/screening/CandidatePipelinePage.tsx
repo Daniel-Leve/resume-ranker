@@ -33,6 +33,8 @@ export const CandidatePipelinePage: React.FC = () => {
   const { toast } = useToast();
 
   const [shortlistCount, setShortlistCount] = useState<number>(5);
+  const [recommendationGroup, setRecommendationGroup] = useState<"ALL" | "RECOMMENDED_SHORTLIST" | "RECOMMENDED_REJECT" | "NEEDS_REVIEW" | "PENDING">("ALL");
+  const [selectedApplicationIds, setSelectedApplicationIds] = useState<string[]>([]);
 
   const { data: job } = useQuery({
     queryKey: ["job-detail", jobId],
@@ -61,6 +63,29 @@ export const CandidatePipelinePage: React.FC = () => {
   const rankings = new Map((screeningResults?.candidates ?? []).flatMap((candidate) =>
     candidate.application_id ? [[candidate.application_id, candidate] as const] : []
   ));
+  const orderedApplications = [...applications].sort((left, right) => {
+    const leftRank = rankings.get(left.application_id)?.rerank_rank;
+    const rightRank = rankings.get(right.application_id)?.rerank_rank;
+    if (leftRank == null && rightRank == null) return 0;
+    if (leftRank == null) return 1;
+    if (rightRank == null) return -1;
+    return leftRank - rightRank;
+  });
+  const visibleApplications = orderedApplications.filter((application) => {
+    if (recommendationGroup === "ALL") return true;
+    if (recommendationGroup === "PENDING") return application.phase4_status !== "COMPLETED";
+    if (recommendationGroup === "NEEDS_REVIEW") return application.review_status === "NEEDS_REVIEW";
+    return application.recommendation === recommendationGroup;
+  });
+  const confirmableVisibleIds = visibleApplications
+    .filter((application) => application.recommendation === "RECOMMENDED_SHORTLIST" || application.recommendation === "RECOMMENDED_REJECT")
+    .map((application) => application.application_id);
+  const groupCounts = {
+    shortlist: applications.filter((application) => application.recommendation === "RECOMMENDED_SHORTLIST").length,
+    reject: applications.filter((application) => application.recommendation === "RECOMMENDED_REJECT").length,
+    review: applications.filter((application) => application.review_status === "NEEDS_REVIEW").length,
+    pending: applications.filter((application) => application.phase4_status !== "COMPLETED").length,
+  };
 
   const { data: screeningStatus } = useQuery({
     queryKey: ["screening-status", jobId],
@@ -92,6 +117,31 @@ export const CandidatePipelinePage: React.FC = () => {
     },
   });
 
+  const resumePhase4Mutation = useMutation({
+    mutationFn: () => recruiterApi.resumePhase4(jobId!, screeningResults!.screening_run_id),
+    onSuccess: () => {
+      toast({ title: "Assessment queued", description: "Phase 4 will reuse the completed ranking; retrieval and reranking will not run again." });
+      queryClient.invalidateQueries({ queryKey: ["screening-results", jobId] });
+      queryClient.invalidateQueries({ queryKey: ["screening-status", jobId] });
+    },
+    onError: (err: any) => toast({ title: "Could not queue assessment", description: err.message || "Try again after checking the rubric status.", variant: "destructive" }),
+  });
+
+  const batchConfirmationMutation = useMutation({
+    mutationFn: () => recruiterApi.confirmRecommendationBatch(jobId!, screeningResults!.screening_run_id, selectedApplicationIds),
+    onSuccess: (result) => {
+      toast({
+        title: `${result.confirmed_count} decision${result.confirmed_count === 1 ? "" : "s"} confirmed`,
+        description: result.failed_count ? `${result.failed_count} selection${result.failed_count === 1 ? "" : "s"} could not be confirmed.` : "Candidate-facing feedback was published only for confirmed rejections with available feedback.",
+        variant: result.failed_count ? "destructive" : "default",
+      });
+      setSelectedApplicationIds([]);
+      queryClient.invalidateQueries({ queryKey: ["recruiter-applications", jobId] });
+      queryClient.invalidateQueries({ queryKey: ["screening-results", jobId] });
+    },
+    onError: (err: any) => toast({ title: "Batch confirmation failed", description: err.message || "No decisions were confirmed.", variant: "destructive" }),
+  });
+
   const getDecisionBadge = (decision?: string) => {
     switch (decision) {
       case "SHORTLISTED":
@@ -105,7 +155,7 @@ export const CandidatePipelinePage: React.FC = () => {
     }
   };
 
-  const reviewQueueCount = applications.filter((a) => a.decision === "NEEDS_REVIEW").length;
+  const reviewQueueCount = applications.filter((a) => a.review_status === "NEEDS_REVIEW").length;
 
   return (
     <div className="space-y-6">
@@ -128,7 +178,7 @@ export const CandidatePipelinePage: React.FC = () => {
             </h1>
           </div>
           <p className="text-sm text-slate-500 mt-1">
-            Execute Phase 3 & 4 semantic reranking and evidence-grounded rubric evaluation.
+            Track retrieval, semantic relevance, independent rubric assessment, and recruiter decisions separately.
           </p>
         </div>
 
@@ -153,6 +203,17 @@ export const CandidatePipelinePage: React.FC = () => {
               Review Queue ({reviewQueueCount})
             </Button>
           )}
+          {screeningResults?.screening_run_id && ["NOT_STARTED", "FAILED", "PAUSED_BUDGET", "AWAITING_RUBRIC_APPROVAL"].includes(screeningResults.phase4_status || "") && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={resumePhase4Mutation.isPending || screeningResults.phase4_status === "AWAITING_RUBRIC_APPROVAL"}
+              onClick={() => resumePhase4Mutation.mutate()}
+              className="text-xs"
+            >
+              {resumePhase4Mutation.isPending ? "Queuing assessment…" : "Start rubric assessment"}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -168,7 +229,7 @@ export const CandidatePipelinePage: React.FC = () => {
                 Automated Screening Engine
               </h3>
               <p className="text-xs text-slate-500">
-                Runs Voyage AI Rerank + Evidence-grounded reconciliation on all uploaded resumes.
+                Starts retrieval and semantic ranking, then queues bounded rubric assessment when an approved rubric is available.
               </p>
             </div>
           </div>
@@ -229,6 +290,37 @@ export const CandidatePipelinePage: React.FC = () => {
           </Button>
         </div>
 
+        <div className="flex flex-wrap items-center gap-2" aria-label="Application recommendation groups">
+          {([
+            ["ALL", `All applicants (${applications.length})`],
+            ["RECOMMENDED_SHORTLIST", `Recommended shortlist (${groupCounts.shortlist})`],
+            ["RECOMMENDED_REJECT", `Recommended rejection (${groupCounts.reject})`],
+            ["NEEDS_REVIEW", `Needs review (${groupCounts.review})`],
+            ["PENDING", `Assessment pending (${groupCounts.pending})`],
+          ] as const).map(([group, label]) => (
+            <Button key={group} size="sm" variant={recommendationGroup === group ? "default" : "outline"} onClick={() => {
+              setRecommendationGroup(group);
+              setSelectedApplicationIds([]);
+            }} className="text-xs">
+              {label}
+            </Button>
+          ))}
+          {selectedApplicationIds.length > 0 && (
+            <Button
+              size="sm"
+              disabled={!screeningResults?.screening_run_id || batchConfirmationMutation.isPending}
+              onClick={() => {
+                if (window.confirm(`Confirm the stored recommendations for ${selectedApplicationIds.length} selected application(s)? This records final recruiter decisions.`)) {
+                  batchConfirmationMutation.mutate();
+                }
+              }}
+              className="ml-auto text-xs"
+            >
+              {batchConfirmationMutation.isPending ? "Confirming…" : `Confirm ${selectedApplicationIds.length} recommendation${selectedApplicationIds.length === 1 ? "" : "s"}`}
+            </Button>
+          )}
+        </div>
+
         {isLoadingApps ? (
           <div className="py-24 flex justify-center">
             <LoadingSpinner size="lg" text="Retrieving candidates and screening scores..." />
@@ -244,19 +336,40 @@ export const CandidatePipelinePage: React.FC = () => {
             <Table>
               <TableHeader className="bg-slate-50/80">
                 <TableRow>
+                  <TableHead className="w-10 text-center">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all confirmable applications in this group"
+                      checked={confirmableVisibleIds.length > 0 && confirmableVisibleIds.every((id) => selectedApplicationIds.includes(id))}
+                      onChange={(event) => setSelectedApplicationIds(event.target.checked ? confirmableVisibleIds : [])}
+                    />
+                  </TableHead>
                   <TableHead className="w-16 text-center">Rank</TableHead>
                   <TableHead className="w-[30%]">Candidate</TableHead>
-                  <TableHead>AI Score</TableHead>
-                  <TableHead>Decision</TableHead>
+                  <TableHead>Semantic relevance score</TableHead>
+                  <TableHead>Recommendation</TableHead>
+                  <TableHead>Assessment</TableHead>
                   <TableHead>Strengths Preview</TableHead>
                   <TableHead className="text-right">Deep Dive</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {applications.map((cand) => {
+                {visibleApplications.map((cand) => {
                   const ranking = rankings.get(cand.application_id);
+                  const isConfirmable = cand.recommendation === "RECOMMENDED_SHORTLIST" || cand.recommendation === "RECOMMENDED_REJECT";
                   return (
                   <TableRow key={cand.application_id} className="hover:bg-slate-50/50">
+                    <TableCell className="text-center">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${cand.candidate_name} for confirmation`}
+                        disabled={!isConfirmable}
+                        checked={selectedApplicationIds.includes(cand.application_id)}
+                        onChange={(event) => setSelectedApplicationIds((selected) => event.target.checked
+                          ? [...selected, cand.application_id]
+                          : selected.filter((id) => id !== cand.application_id))}
+                      />
+                    </TableCell>
                     <TableCell className="text-center font-bold text-slate-700 text-sm">
                       {ranking?.rerank_rank ?? "Not ranked"}
                     </TableCell>
@@ -275,7 +388,21 @@ export const CandidatePipelinePage: React.FC = () => {
                         </span>
                       </div>
                     </TableCell>
-                    <TableCell>{getDecisionBadge(cand.decision)}</TableCell>
+                    <TableCell>
+                      {cand.recommendation === "RECOMMENDED_SHORTLIST" ? <Badge variant="success">Recommended shortlist</Badge>
+                        : cand.recommendation === "RECOMMENDED_REJECT" ? <Badge variant="secondary">Recommended rejection</Badge>
+                        : cand.review_status === "NEEDS_REVIEW" ? <Badge variant="warning">Needs review</Badge>
+                        : <Badge variant="secondary">Not available</Badge>}
+                    </TableCell>
+                    <TableCell>
+                      <span className="text-xs text-slate-600">
+                        {cand.phase4_status === "COMPLETED" ? "Completed"
+                          : cand.phase4_status === "AWAITING_RUBRIC_APPROVAL" ? "Awaiting rubric approval"
+                          : cand.phase4_status === "PAUSED_BUDGET" ? "Paused for budget"
+                          : cand.phase4_status === "RUNNING" || cand.phase4_status === "QUEUED" ? "In progress"
+                          : "Not started"}
+                      </span>
+                    </TableCell>
                     <TableCell className="text-xs text-slate-600 max-w-xs truncate">
                       {ranking?.explanation?.evidence_gaps?.length ? (
                         <span>{ranking.explanation.evidence_gaps.slice(0, 2).join(" • ")}</span>
@@ -287,7 +414,7 @@ export const CandidatePipelinePage: React.FC = () => {
                       <Button
                         size="sm"
                         onClick={() =>
-                          navigate(`/recruiter/jobs/${jobId}/candidates/${cand.candidate_id}`)
+                          navigate(`/recruiter/jobs/${jobId}/candidates/${cand.application_id}`)
                         }
                         className="bg-slate-900 hover:bg-indigo-600 text-white font-medium text-xs transition-colors"
                       >

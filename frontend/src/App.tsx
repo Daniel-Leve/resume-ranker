@@ -23,6 +23,7 @@ import { RecruiterOnboardingPage } from "./features/auth/RecruiterOnboardingPage
 import { RecruiterDashboardPage } from "./features/recruiter-dashboard/RecruiterDashboardPage";
 import { JobsListPage } from "./features/jobs/JobsListPage";
 import { NewJobPage } from "./features/jobs/NewJobPage";
+import { JobWorkspacePage, JobOverviewPage } from "./features/jobs/JobWorkspacePage";
 import { RubricStudio } from "./features/rubrics/RubricStudio";
 import { CandidatePipelinePage } from "./features/screening/CandidatePipelinePage";
 import { CandidateDeepDivePage } from "./features/explainability/CandidateDeepDivePage";
@@ -52,6 +53,13 @@ export const App: React.FC = () => {
         <Route path="dashboard" element={<RecruiterDashboardPage />} />
         <Route path="jobs" element={<JobsListPage />} />
         <Route path="jobs/new" element={<NewJobPage />} />
+        <Route path="jobs/:jobId" element={<JobWorkspacePage />}>
+          <Route index element={<JobOverviewPage />} />
+          <Route path="applications" element={<CandidatePipelinePage />} />
+          <Route path="rubric" element={<RubricStudio />} />
+          <Route path="candidates" element={<CandidatePipelinePage />} />
+          <Route path="review-queue" element={<ReviewQueuePage />} />
+        </Route>
         <Route path="jobs/:jobId/rubric" element={<RubricStudio />} />
         <Route path="jobs/:jobId/candidates" element={<CandidatePipelinePage />} />
         <Route path="jobs/:jobId/candidates/:candidateId" element={<CandidateDeepDivePage />} />

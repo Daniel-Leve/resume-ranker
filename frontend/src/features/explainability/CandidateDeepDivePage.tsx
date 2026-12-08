@@ -33,14 +33,47 @@ export const CandidateDeepDivePage: React.FC = () => {
 
   // Fetch HR Report
   const {
-    data: report,
+    data: loadedReport,
     isLoading: isLoadingReport,
-    isError: isErrorReport,
   } = useQuery({
     queryKey: ["candidate-report", jobId, candidateId],
     queryFn: () => recruiterApi.getCandidateReport(jobId!, candidateId!),
     enabled: Boolean(jobId && candidateId),
   });
+
+  // The Phase 4 report is additive. A missing report must not hide the real
+  // application and Phase 2/3 provenance that recruiters are already allowed
+  // to inspect. candidateId is an application ID in the current route.
+  const { data: application, isLoading: isLoadingApplication } = useQuery({
+    queryKey: ["recruiter-application", jobId, candidateId],
+    queryFn: () => recruiterApi.getApplication(jobId!, candidateId!),
+    enabled: Boolean(jobId && candidateId),
+    retry: false,
+  });
+  const { data: screeningResults } = useQuery({
+    queryKey: ["screening-results", jobId],
+    queryFn: () => recruiterApi.getScreeningResults(jobId!),
+    enabled: Boolean(jobId),
+    retry: false,
+  });
+  const ranking = screeningResults?.candidates?.find(
+    (candidate) => candidate.application_id === candidateId || candidate.candidate_id === candidateId,
+  );
+  const report = loadedReport || (application ? {
+    candidate_id: application.candidate_id || candidateId || "",
+    application_id: application.application_id,
+    candidate_name: application.candidate_name,
+    job_id: jobId || "",
+    rerank_rank: ranking?.rerank_rank,
+    rerank_score: ranking?.rerank_score,
+    decision: application.decision,
+    match_matrix: [],
+    criteria_evaluations: [],
+    strengths: [],
+    gaps: [],
+    risks: [],
+    interview_questions: [],
+  } : undefined);
 
   // Fetch Presigned S3 PDF URL
   const { data: resumeData, isLoading: isLoadingResume } = useQuery({
@@ -163,14 +196,14 @@ export const CandidateDeepDivePage: React.FC = () => {
         </div>
       </div>
 
-      {isLoadingReport ? (
+      {isLoadingReport || isLoadingApplication ? (
         <div className="py-24 flex justify-center">
           <LoadingSpinner size="lg" text="Analyzing candidate evidence and rubric scores..." />
         </div>
-      ) : isErrorReport || !report ? (
+      ) : !report ? (
         <EmptyState
-          title="Candidate Report Unavailable"
-          description="Could not locate screening report for this applicant."
+          title="Candidate details unavailable"
+          description="Could not locate this application in the selected job."
           actionLabel="Back to Pipeline"
           onAction={() => navigate(`/recruiter/jobs/${jobId}/candidates`)}
         />
@@ -337,8 +370,10 @@ export const CandidateDeepDivePage: React.FC = () => {
                   ))
                 ) : (
                   <EmptyState
-                    title="No criteria evaluations recorded"
-                    description="Run an AI screening run to generate per-criterion evidence matches."
+                    title={application?.phase4_status === "NOT_STARTED" ? "Assessment not started" : "No criteria evaluations recorded"}
+                    description={application?.phase4_status === "NOT_STARTED"
+                      ? "Semantic-ranking details remain available while rubric assessment has not started."
+                      : "No rubric assessment details are available for this application yet."}
                   />
                 )}
               </TabsContent>

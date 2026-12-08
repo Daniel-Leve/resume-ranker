@@ -1,10 +1,12 @@
 """
 Unit tests verifying Phase 4 integration in api/workers/screening_worker.py.
 """
+import json
+
 import pytest
 from unittest.mock import MagicMock, patch
 
-from api.workers.screening_worker import _run_screening
+from api.workers.screening_worker import _run_screening, lambda_handler
 from phase2.retrieval.fusion import CandidateProvenance
 from phase3.reranker.document_builder import ReconstructedDocument
 from phase4.schemas import JobRubric, RubricCriterion
@@ -12,6 +14,28 @@ from phase4.schemas import JobRubric, RubricCriterion
 
 class TestScreeningWorkerPhase4Integration:
     """Verifies that an approved rubric triggers Phase 4 evaluation and generates HR reports."""
+
+    def test_phase4_only_queue_message_never_restarts_voyage_pipeline(self):
+        """A resume request must dispatch only the persisted Phase 4 workflow."""
+        with patch("api.workers.screening_worker._resume_phase4") as resume, \
+             patch("api.workers.screening_worker.embed_texts") as embed, \
+             patch("api.workers.screening_worker.rerank_documents") as rerank:
+            result = lambda_handler({"Records": [{
+                "messageId": "phase4-message",
+                "body": json.dumps({
+                    "mode": "phase4_only",
+                    "screening_run_id": "run-001",
+                    "tenant_id": "tenant-001",
+                    "job_id": "job-001",
+                }),
+            }]}, None)
+
+        assert result == {"batchItemFailures": []}
+        resume.assert_called_once_with(
+            screening_run_id="run-001", tenant_id="tenant-001", job_id="job-001",
+        )
+        embed.assert_not_called()
+        rerank.assert_not_called()
 
     def test_run_screening_executes_phase4_when_rubric_approved(self):
         approved_rubric = JobRubric(
@@ -144,7 +168,7 @@ class TestScreeningWorkerPhase4Integration:
             mock_boto.return_value = MagicMock()
             _run_screening("run-test-p4", "tenant-test", "job-101", final_shortlisted_candidates_count=1)
 
-        # Verify screening_runs updated with COMPLETED phase4_status and candidate has hr_report and decision
+        # Phase 4 produces a recommendation, not an authoritative recruiter decision.
         update_calls = mock_runs_col.update_one.call_args_list
         assert len(update_calls) > 0
         final_call_payload = update_calls[-1][0][1]["$set"]
@@ -153,20 +177,19 @@ class TestScreeningWorkerPhase4Integration:
         assert len(final_call_payload["candidates"]) == 1
 
         top_cand = final_call_payload["candidates"][0]
-        assert top_cand["decision"] == "SHORTLISTED"
+        assert top_cand["recommendation"] == "RECOMMENDED_SHORTLIST"
         assert top_cand["final_score"] == 0.95
         assert "hr_report" in top_cand
         assert top_cand["hr_report"]["final_score"] == 95.0
 
-        # Verify application document updated with SHORTLISTED decision, phase statuses, and hr_report
+        # Verify application gets a shortlist recommendation, phase statuses, and HR report.
         assert mock_apps_col.update_one.called
         app_call_args = mock_apps_col.update_one.call_args
         assert app_call_args[0][0] == {"_id": "app-001"}
         app_update_set = app_call_args[0][1]["$set"]
         assert app_update_set["phase3_status"] == "COMPLETED"
         assert app_update_set["phase4_status"] == "COMPLETED"
-        assert app_update_set["decision"] == "SHORTLISTED"
-        assert app_update_set["status"] == "SHORTLISTED"
+        assert app_update_set["recommendation"] == "RECOMMENDED_SHORTLIST"
         assert app_update_set["screening_run_id"] == "run-test-p4"
         assert app_update_set["screened_at"] in app_update_set or "screened_at" in app_update_set
         assert app_update_set["hr_report"] == mock_p4_eval_result["candidate_results"]["cand-001"]["hr_report"]
@@ -294,13 +317,13 @@ class TestScreeningWorkerPhase4Integration:
             mock_boto.return_value = MagicMock()
             _run_screening("run-test-daniel", "tenant-test", "job-101", final_shortlisted_candidates_count=1)
 
-        # Verify application status set to NEEDS_REVIEW (not SHORTLISTED)
+        # Verify the review recommendation does not silently change the final decision.
         assert mock_apps_col.update_one.called
         app_call_args = mock_apps_col.update_one.call_args
         assert app_call_args[0][0] == {"_id": "app-002"}
         app_update_set = app_call_args[0][1]["$set"]
-        assert app_update_set["decision"] == "UNDECIDED"
-        assert app_update_set["status"] == "NEEDS_REVIEW"
+        assert app_update_set["recommendation"] == "NEEDS_REVIEW"
+        assert app_update_set["review_status"] == "NEEDS_REVIEW"
         assert app_update_set["phase3_status"] == "COMPLETED"
         assert app_update_set["phase4_status"] == "COMPLETED"
         assert "hr_report" in app_update_set

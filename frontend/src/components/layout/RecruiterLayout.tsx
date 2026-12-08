@@ -1,123 +1,65 @@
-import React from "react";
+import React, { useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
-import {
-  Sparkles,
-  LayoutDashboard,
-  Briefcase,
-  Users,
-  Settings,
-  LogOut,
-  ChevronRight,
-  ShieldCheck,
-  PlusCircle,
-} from "lucide-react";
+import { BriefcaseBusiness, ChevronRight, LayoutDashboard, LogOut, Menu, Plus, Settings, X } from "lucide-react";
 import { useAuth } from "@/features/auth/AuthContext";
 import { Button } from "@/components/ui/button";
+import { RecruitAILogo } from "@/components/shared/RecruitAILogo";
+
+const navigation = [
+  { label: "Overview", href: "/recruiter/dashboard", icon: LayoutDashboard },
+  { label: "Jobs", href: "/recruiter/jobs", icon: BriefcaseBusiness },
+  { label: "Organization", href: "/recruiter/settings", icon: Settings },
+];
+
+const pageName = (pathname: string) => {
+  if (pathname.includes("/review-queue")) return "Review queue";
+  if (pathname.includes("/candidates")) return "Candidates";
+  if (pathname.includes("/rubric")) return "Rubric";
+  if (pathname.includes("/jobs/new")) return "New job";
+  return navigation.find((item) => pathname.startsWith(item.href))?.label ?? "Workspace";
+};
 
 export const RecruiterLayout: React.FC = () => {
   const { recruiter, logoutRecruiter } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const closeMobile = () => setMobileOpen(false);
 
-  const navItems = [
-    { label: "Dashboard", href: "/recruiter/dashboard", icon: LayoutDashboard },
-    { label: "Job Postings", href: "/recruiter/jobs", icon: Briefcase },
-    { label: "Team & Settings", href: "/recruiter/settings", icon: Settings },
-  ];
-
-  return (
-    <div className="min-h-screen flex bg-slate-900 text-slate-100">
-      {/* Sidebar Navigation */}
-      <aside className="w-64 border-r border-slate-800 bg-slate-950 flex flex-col justify-between shrink-0">
-        <div className="p-6 space-y-6">
-          <Link to="/recruiter/dashboard" className="flex items-center gap-2.5 font-extrabold text-lg text-white">
-            <div className="h-8 w-8 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-md">
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <span>Recruit<span className="text-blue-500">AI</span></span>
-            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-blue-950 text-blue-400 border border-blue-900">
-              Workspace
-            </span>
-          </Link>
-
-          <nav className="space-y-1">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = location.pathname.startsWith(item.href);
-              return (
-                <Link
-                  key={item.href}
-                  to={item.href}
-                  className={`flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-bold transition-colors ${
-                    isActive
-                      ? "bg-blue-600 text-white shadow-sm"
-                      : "text-slate-400 hover:text-white hover:bg-slate-900"
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Icon className="h-4 w-4" />
-                    <span>{item.label}</span>
-                  </div>
-                  {isActive && <ChevronRight className="h-3.5 w-3.5 text-blue-200" />}
-                </Link>
-              );
-            })}
-          </nav>
-        </div>
-
-        {/* Footer User Info */}
-        <div className="p-4 border-t border-slate-800 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-white truncate">{recruiter?.name || "Recruiter"}</p>
-              <p className="text-[10px] text-slate-400 truncate">{recruiter?.email}</p>
-            </div>
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={logoutRecruiter}
-              className="h-8 w-8 text-slate-400 hover:text-rose-400 hover:bg-slate-900"
-              title="Sign out"
-            >
-              <LogOut className="h-4 w-4" />
-            </Button>
-          </div>
-
-          <Link to="/jobs" target="_blank" className="block">
-            <p className="text-[11px] text-blue-400 hover:underline flex items-center gap-1 font-medium">
-              View Public Marketplace →
-            </p>
-          </Link>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 bg-slate-950/40">
-        <header className="h-16 border-b border-slate-800/80 px-8 flex items-center justify-between bg-slate-950/80 backdrop-blur">
-          <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
-            <span>Workspace</span>
-            <span>/</span>
-            <span className="text-slate-200 font-bold capitalize">
-              {location.pathname.split("/").filter(Boolean)[1] || "Overview"}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <Link to="/recruiter/jobs/new">
-              <Button size="sm" variant="gradient" className="gap-1.5 text-xs font-bold">
-                <PlusCircle className="h-3.5 w-3.5" />
-                Post Requisition
-              </Button>
-            </Link>
-          </div>
-        </header>
-
-        <main className="flex-1 p-8 overflow-y-auto">
-          <div className="max-w-6xl mx-auto">
-            <Outlet />
-          </div>
-        </main>
+  const sidebar = (
+    <aside className="flex h-full w-72 flex-col bg-[#0F172A] text-slate-300">
+      <div className="border-b border-slate-700/70 px-5 py-5">
+        <Link to="/recruiter/dashboard" onClick={closeMobile}><RecruitAILogo inverse /></Link>
+        <p className="mt-4 text-xs font-medium uppercase tracking-[0.16em] text-slate-500">Recruiter workspace</p>
       </div>
-    </div>
+      <nav className="flex-1 space-y-1 px-3 py-5" aria-label="Recruiter navigation">
+        {navigation.map(({ label, href, icon: Icon }) => {
+          const active = location.pathname.startsWith(href);
+          return <Link key={href} to={href} onClick={closeMobile} className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${active ? "bg-indigo-500 text-white shadow-sm" : "text-slate-300 hover:bg-slate-800 hover:text-white"}`}>
+            <Icon className="h-4 w-4" aria-hidden="true" />{label}
+          </Link>;
+        })}
+      </nav>
+      <div className="border-t border-slate-700/70 p-4">
+        <p className="truncate text-sm font-medium text-white">{recruiter?.name || "Recruiter"}</p>
+        <p className="mt-0.5 truncate text-xs text-slate-400">{recruiter?.email || "Signed-in account"}</p>
+        <div className="mt-4 flex gap-2">
+          <Link className="flex-1" to="/jobs" target="_blank"><Button variant="ghost" className="w-full justify-start px-2 text-xs text-slate-300 hover:bg-slate-800 hover:text-white">View marketplace</Button></Link>
+          <Button variant="ghost" size="icon" onClick={logoutRecruiter} className="text-slate-300 hover:bg-slate-800 hover:text-white" aria-label="Sign out"><LogOut className="h-4 w-4" /></Button>
+        </div>
+      </div>
+    </aside>
   );
+
+  return <div className="min-h-screen bg-background lg:flex">
+    <div className="hidden lg:fixed lg:inset-y-0 lg:flex lg:w-72">{sidebar}</div>
+    {mobileOpen && <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Recruiter navigation"><button aria-label="Close navigation" className="absolute inset-0 bg-slate-950/40" onClick={closeMobile} /><div className="relative h-full shadow-2xl">{sidebar}<Button variant="ghost" size="icon" onClick={closeMobile} className="absolute right-3 top-3 text-slate-300 hover:bg-slate-800 hover:text-white" aria-label="Close navigation"><X className="h-5 w-5" /></Button></div></div>}
+    <div className="min-w-0 flex-1 lg:pl-72">
+      <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-border bg-white/95 px-4 backdrop-blur sm:px-6 lg:px-8">
+        <div className="flex min-w-0 items-center gap-3"><Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setMobileOpen(true)} aria-label="Open navigation"><Menu className="h-5 w-5" /></Button><div className="flex min-w-0 items-center gap-2 text-sm"><span className="hidden text-muted-foreground sm:inline">Workspace</span><ChevronRight className="hidden h-4 w-4 text-muted-foreground sm:block" /><span className="truncate font-medium text-foreground">{pageName(location.pathname)}</span></div></div>
+        {location.pathname !== "/recruiter/jobs/new" && <Button size="sm" onClick={() => navigate("/recruiter/jobs/new")}><Plus className="mr-1.5 h-4 w-4" />New job</Button>}
+      </header>
+      <main className="p-4 sm:p-6 lg:p-8"><Outlet /></main>
+    </div>
+  </div>;
 };

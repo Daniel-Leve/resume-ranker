@@ -235,6 +235,17 @@ export const recruiterApi = {
   getScreeningStatus: (jobId: string) => apiFetch<ScreeningStatus>(`/jobs/${jobId}/screening-status`, {}, "recruiter"),
   getScreeningResults: (jobId: string) => apiFetch<ScreeningRun>(`/jobs/${jobId}/screening-results`, {}, "recruiter"),
   getScreeningRun: (screeningRunId: string) => apiFetch<ScreeningRun>(`/screening-runs/${screeningRunId}`, {}, "recruiter"),
+  resumePhase4: (jobId: string, screeningRunId: string) => apiFetch<{ screening_run_id: string; status: string; phase4_status: string }>(
+    `/jobs/${jobId}/screening-runs/${screeningRunId}/phase4`, { method: "POST" }, "recruiter",
+  ),
+  confirmRecommendationBatch: (jobId: string, screeningRunId: string, applicationIds: string[]) => apiFetch<{
+    requested_count: number; confirmed_count: number; already_confirmed_count: number; failed_count: number;
+    confirmed: Array<{ application_id: string; decision: string; feedback_status: string }>;
+    failures: Array<{ application_id: string; code: string; error: string }>;
+  }>(`/jobs/${jobId}/screening-runs/${screeningRunId}/decisions/batch`, {
+    method: "POST",
+    body: JSON.stringify({ application_ids: applicationIds }),
+  }, "recruiter"),
 
   getCandidateReport: (jobId: string, candidateId: string) => {
     return apiFetch<CandidateReport>(`/jobs/${jobId}/candidates/${candidateId}/report`, {}, "recruiter");

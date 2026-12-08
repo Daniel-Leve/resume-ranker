@@ -53,8 +53,12 @@ class InMemoryCollection:
         docs = self.docs
         if query:
             for k, v in query.items():
-                if isinstance(v, dict) and "$ne" in v:
+                if k == "$or" and isinstance(v, list):
+                    docs = [d for d in docs if any(all(d.get(key) == value for key, value in branch.items()) for branch in v)]
+                elif isinstance(v, dict) and "$ne" in v:
                     docs = [d for d in docs if d.get(k) != v["$ne"]]
+                elif isinstance(v, dict) and "$in" in v:
+                    docs = [d for d in docs if d.get(k) in v["$in"]]
                 else:
                     docs = [d for d in docs if d.get(k) == v]
         if sort and docs:
@@ -94,6 +98,9 @@ class InMemoryCollection:
             if "$set" in update:
                 for k, v in update["$set"].items():
                     target[k] = v
+            if "$push" in update:
+                for k, v in update["$push"].items():
+                    target.setdefault(k, []).append(v)
             # update in memory
             for i, d in enumerate(self.docs):
                 if d.get("_id") == target.get("_id"):
@@ -468,3 +475,60 @@ class TestPhase4ApiEndpoints:
             assert "feedback" in fb
             assert len(fb["gaps"]) > 0
             assert "3+ years Python" in fb["feedback"]
+
+    def test_batch_confirmation_validates_provenance_and_publishes_existing_feedback(self, recruiter_claims):
+        rubric = {"status": "APPROVED", "version": "v7"}
+        collections = {
+            "tenant_memberships": InMemoryCollection([
+                {"user_sub": "recruiter-sub-100", "tenant_id": "tenant-100", "role": "ADMIN"}
+            ]),
+            "jobs": InMemoryCollection([{
+                "_id": "job-100", "tenant_id": "tenant-100", "rubric": rubric,
+            }]),
+            "screening_runs": InMemoryCollection([{
+                "_id": "run-100", "job_id": "job-100", "tenant_id": "tenant-100", "phase4_status": "COMPLETED",
+            }]),
+            "applications": InMemoryCollection([
+                {
+                    "_id": "app-short", "job_id": "job-100", "tenant_id": "tenant-100", "screening_run_id": "run-100",
+                    "phase4_status": "COMPLETED", "recommendation": "RECOMMENDED_SHORTLIST", "decision": "UNDECIDED",
+                    "current_resume_version": 2,
+                    "recommendation_provenance": {"screening_run_id": "run-100", "rubric_version": "v7", "resume_version": 2},
+                },
+                {
+                    "_id": "app-reject", "job_id": "job-100", "tenant_id": "tenant-100", "screening_run_id": "run-100",
+                    "phase4_status": "COMPLETED", "recommendation": "RECOMMENDED_REJECT", "decision": "UNDECIDED",
+                    "current_resume_version": 1,
+                    "pending_candidate_feedback": {"what_resume_showed": "Python experience", "gaps": ["No Kubernetes evidence"]},
+                    "recommendation_provenance": {"screening_run_id": "run-100", "rubric_version": "v7", "resume_version": 1},
+                },
+                {
+                    "_id": "app-stale", "job_id": "job-100", "tenant_id": "tenant-100", "screening_run_id": "run-100",
+                    "phase4_status": "COMPLETED", "recommendation": "RECOMMENDED_REJECT", "decision": "UNDECIDED",
+                    "current_resume_version": 4,
+                    "recommendation_provenance": {"screening_run_id": "run-100", "rubric_version": "v7", "resume_version": 3},
+                },
+            ]),
+        }
+        mock_client = _mock_mongo(collections)
+        event = _event(
+            "POST", "/jobs/{job_id}/screening-runs/{screening_run_id}/decisions/batch",
+            body={"application_ids": ["app-short", "app-reject", "app-stale"]},
+            path_params={"job_id": "job-100", "screening_run_id": "run-100"},
+            claims=recruiter_claims,
+        )
+        with patch("api.handlers.application_handler._get_mongo", return_value=mock_client):
+            response = lambda_handler(event, None)
+
+        assert response["statusCode"] == 200
+        data = json.loads(response["body"])
+        assert data["confirmed_count"] == 2
+        assert data["failed_count"] == 1
+        assert data["failures"][0]["code"] == "STALE_RECOMMENDATION"
+        applications = {doc["_id"]: doc for doc in collections["applications"].docs}
+        assert applications["app-short"]["decision"] == "SHORTLISTED"
+        assert applications["app-reject"]["decision"] == "REJECTED"
+        assert applications["app-reject"]["candidate_feedback"]["gaps"] == ["No Kubernetes evidence"]
+        assert applications["app-reject"]["pending_candidate_feedback"] is None
+        assert applications["app-stale"]["decision"] == "UNDECIDED"
+        assert applications["app-short"]["decision_history"][0]["reviewer_sub"] == "recruiter-sub-100"

@@ -29,7 +29,7 @@ export const RecruiterDashboardPage: React.FC = () => {
   const navigate = useNavigate();
 
   const {
-    data: jobs = [],
+    data: jobsResponse,
     isLoading,
     isError,
     refetch,
@@ -39,12 +39,9 @@ export const RecruiterDashboardPage: React.FC = () => {
     queryFn: () => recruiterApi.getJobs(),
   });
 
-  const activeJobs = jobs.filter((j) => j.status === "ACTIVE" || !j.status);
+  const jobs = jobsResponse ?? [];
+  const activeJobs = jobs.filter((j) => j.status === "OPEN" || j.status === "ACTIVE");
   const rubricApprovedJobs = jobs.filter((j) => j.rubric_status === "APPROVED");
-  const totalTargetCandidates = jobs.reduce(
-    (acc, j) => acc + (j.final_shortlisted_candidates_count || 5),
-    0
-  );
 
   return (
     <div className="space-y-8">
@@ -87,13 +84,13 @@ export const RecruiterDashboardPage: React.FC = () => {
               Active Requisitions
             </CardDescription>
             <CardTitle className="text-3xl font-bold text-slate-900">
-              {activeJobs.length}
+              {isError ? "—" : activeJobs.length}
             </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-xs text-slate-500 flex items-center gap-1.5">
               <Briefcase className="h-3.5 w-3.5 text-indigo-500" />
-              {jobs.length} total posted positions
+              {isError ? "Unavailable while loading fails" : `${jobs.length} total posted positions`}
             </div>
           </CardContent>
         </Card>
@@ -104,13 +101,13 @@ export const RecruiterDashboardPage: React.FC = () => {
               Approved AI Rubrics
             </CardDescription>
             <CardTitle className="text-3xl font-bold text-emerald-600">
-              {rubricApprovedJobs.length}
+              {isError ? "—" : rubricApprovedJobs.length}
             </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-xs text-slate-500 flex items-center gap-1.5">
               <FileCheck className="h-3.5 w-3.5 text-emerald-500" />
-              Grounded in structured criteria
+              {isError ? "Unavailable while loading fails" : "Roles with an approved rubric"}
             </div>
           </CardContent>
         </Card>
@@ -118,16 +115,16 @@ export const RecruiterDashboardPage: React.FC = () => {
         <Card className="border-slate-200/80 shadow-sm">
           <CardHeader className="pb-2">
             <CardDescription className="text-xs uppercase font-semibold tracking-wider text-slate-500">
-              Target Shortlist Capacity
+              Jobs awaiting rubric
             </CardDescription>
             <CardTitle className="text-3xl font-bold text-indigo-600">
-              {totalTargetCandidates}
+              {isError ? "—" : jobs.filter((job) => job.rubric_status !== "APPROVED").length}
             </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-xs text-slate-500 flex items-center gap-1.5">
               <Users className="h-3.5 w-3.5 text-indigo-500" />
-              Top ranked candidate slots
+              Based on the current jobs response
             </div>
           </CardContent>
         </Card>
@@ -135,19 +132,16 @@ export const RecruiterDashboardPage: React.FC = () => {
         <Card className="border-slate-200/80 shadow-sm">
           <CardHeader className="pb-2">
             <CardDescription className="text-xs uppercase font-semibold tracking-wider text-slate-500">
-              AI Vector Engine
+              Data availability
             </CardDescription>
             <CardTitle className="text-3xl font-bold text-slate-900 flex items-center gap-2">
-              Atlas
-              <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold">
-                Online
-              </span>
+              {isError ? "Unable to load" : isLoading ? "Loading" : "Current"}
             </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-xs text-slate-500 flex items-center gap-1.5">
               <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-              Voyage AI + RRF Active
+              This workspace does not infer service health
             </div>
           </CardContent>
         </Card>
@@ -210,9 +204,8 @@ export const RecruiterDashboardPage: React.FC = () => {
                     </TableCell>
                     <TableCell className="text-sm text-slate-600">
                       <span className="font-semibold text-slate-900">
-                        {job.final_shortlisted_candidates_count || 5}
-                      </span>{" "}
-                      candidates
+                      {job.final_shortlisted_candidates_count ?? "Not provided"}
+                    </span>{typeof job.final_shortlisted_candidates_count === "number" ? " candidates" : ""}
                     </TableCell>
                     <TableCell>
                       {job.rubric_status === "APPROVED" ? (
@@ -224,7 +217,7 @@ export const RecruiterDashboardPage: React.FC = () => {
                       )}
                     </TableCell>
                     <TableCell className="text-sm text-slate-500">
-                      {job.created_at ? formatDate(job.created_at) : "Recent"}
+                      {job.created_at ? formatDate(job.created_at) : "Not provided"}
                     </TableCell>
                     <TableCell className="text-right space-x-2">
                       <Button

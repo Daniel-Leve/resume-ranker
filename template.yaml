@@ -360,6 +360,22 @@ Resources:
             Method: POST
             Auth:
               Authorizer: CognitoAuthorizer
+        ResumePhase4:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ResumeScreeningApi
+            Path: /jobs/{job_id}/screening-runs/{screening_run_id}/phase4
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        ConfirmRecommendationsBatch:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ResumeScreeningApi
+            Path: /jobs/{job_id}/screening-runs/{screening_run_id}/decisions/batch
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
         GetScreeningResults:
           Type: Api
           Properties:
@@ -614,8 +630,8 @@ Resources:
       CodeUri: .lambda-src/screening-worker
       Handler: api.workers.screening_worker.lambda_handler
       Description: >
-        Triggered by SQS. Runs Phase 2 hybrid retrieval + Phase 3 reranking.
-        Stores ranked candidates in MongoDB and writes audit JSON to S3.
+        Triggered by SQS. Runs Phase 2 hybrid retrieval, Phase 3 reranking,
+        and bounded, resumable Phase 4 rubric assessment.
       Timeout: 600
       MemorySize: 1024
       Policies:
@@ -628,6 +644,10 @@ Resources:
               Resource: !Sub "arn:aws:s3:::${ResumeBucketName}/tenants/*/screening/*"
         - SQSPollerPolicy:
             QueueName: !GetAtt ScreeningQueue.QueueName
+        # Reuse the existing queue to continue a bounded Phase 4 batch. No
+        # queue or worker is provisioned by this change.
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt ScreeningQueue.QueueName
         - AWSSecretsManagerGetSecretValuePolicy:
             SecretArn: !Ref MongoDbUriSecret
         - AWSSecretsManagerGetSecretValuePolicy:
@@ -639,6 +659,7 @@ Resources:
           RERANK_TOP_K: "-1"
           RERANK_MAX_DOCUMENT_CHARS: "30000"
           VOYAGE_RERANK_MODEL: "rerank-2.5"
+          PHASE4_MAX_EVALUATIONS_PER_INVOCATION: "5"
       Events:
         ScreeningQueueEvent:
           Type: SQS

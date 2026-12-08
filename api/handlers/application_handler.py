@@ -512,7 +512,13 @@ def _post_screening(event: dict) -> dict:
         active_run = db["screening_runs"].find_one({
             "job_id": job_id,
             "tenant_id": tenant_id,
-            "status": {"$in": ["QUEUED", "RUNNING", "RUNNING_PHASE2", "RUNNING_PHASE3"]},
+            # A normal run records COMPLETED after Phase 2/3 even while a
+            # bounded Phase 4 continuation is queued. Treat that assessment
+            # as active too, so a second click cannot rerun Voyage mid-flight.
+            "$or": [
+                {"status": {"$in": ["QUEUED", "RUNNING", "RUNNING_PHASE2", "RUNNING_PHASE3", "QUEUED_PHASE4", "RUNNING_PHASE4"]}},
+                {"phase4_status": {"$in": ["QUEUED", "RUNNING"]}},
+            ],
         })
         if active_run:
             return _response(409, {
@@ -624,6 +630,216 @@ def _post_screening(event: dict) -> dict:
         "eligible_candidate_count": indexed_count,
         "final_shortlisted_candidates_count": shortlisted_count,
         "message": "Screening started. Poll GET /jobs/{job_id}/screening-results for updates.",
+    })
+
+
+def _post_resume_phase4(event: dict) -> dict:
+    """Queue a bounded Phase 4-only assessment for a completed ranking run.
+
+    This is intentionally separate from POST /screening: it reuses the stored
+    Phase 2/3 result and indexed resume chunks, and therefore does not invoke
+    Voyage embedding or reranking again.
+    """
+    auth, err = _require_auth(event)
+    if err:
+        return err
+    params = event.get("pathParameters") or {}
+    job_id = params.get("job_id")
+    run_id = params.get("screening_run_id")
+    if not job_id or not run_id:
+        return _response(400, {"error": "job_id and screening_run_id path parameters are required."})
+
+    with _get_mongo() as client:
+        db = client[MONGODB_DATABASE]
+        job = db["jobs"].find_one({"_id": job_id})
+        if not job or not job.get("tenant_id"):
+            return _response(404, {"error": "Job not found."})
+        tenant_id = job["tenant_id"]
+        membership = require_tenant_access(
+            db["tenant_memberships"], auth, tenant_id, minimum_role="ADMIN"
+        )
+        if not membership:
+            return _response(403, {"error": "You do not have admin access to this job's tenant.", "code": "FORBIDDEN"})
+
+        run = db["screening_runs"].find_one({"_id": run_id, "job_id": job_id, "tenant_id": tenant_id})
+        if not run:
+            return _response(404, {"error": "Screening run not found."})
+        if run.get("phase3_status") != "COMPLETED":
+            return _response(409, {
+                "error": "Phase 4 can begin only after Phase 3 completes.",
+                "code": "PHASE3_NOT_COMPLETED",
+            })
+        if run.get("phase4_status") in {"RUNNING", "QUEUED"} or run.get("status") in {"QUEUED_PHASE4", "RUNNING_PHASE4"}:
+            return _response(409, {
+                "error": "A Phase 4 assessment is already in progress for this screening run.",
+                "code": "PHASE4_ALREADY_IN_PROGRESS",
+                "screening_run_id": run_id,
+            })
+
+        rubric = job.get("rubric")
+        if not rubric or rubric.get("status") != "APPROVED":
+            return _response(409, {
+                "error": "An approved rubric is required before assessment can start.",
+                "code": "RUBRIC_NOT_APPROVED",
+            })
+
+        queue_url = os.environ.get("SCREENING_QUEUE_URL", "")
+        if not queue_url:
+            return _response(503, {"error": "Screening queue is not configured.", "code": "SCREENING_QUEUE_UNAVAILABLE"})
+        db["screening_runs"].update_one(
+            {"_id": run_id, "tenant_id": tenant_id, "job_id": job_id},
+            {"$set": {"status": "QUEUED_PHASE4", "phase4_status": "QUEUED", "updated_at": _now_iso()}},
+        )
+        boto3.client("sqs").send_message(
+            QueueUrl=queue_url,
+            MessageBody=json.dumps({
+                "mode": "phase4_only",
+                "screening_run_id": run_id,
+                "tenant_id": tenant_id,
+                "job_id": job_id,
+            }),
+        )
+
+    return _response(202, {
+        "screening_run_id": run_id,
+        "status": "QUEUED_PHASE4",
+        "phase4_status": "QUEUED",
+        "message": "Phase 4 assessment queued. Existing retrieval and reranking results will be reused.",
+    })
+
+
+def _post_batch_confirm_recommendations(event: dict) -> dict:
+    """Confirm clear Phase 4 recommendations in one explicit recruiter action.
+
+    The browser supplies only application IDs. Recommendation type, provenance,
+    and final decision eligibility are always re-read from the tenant-scoped
+    application documents.
+    """
+    auth, err = _require_auth(event)
+    if err:
+        return err
+    params = event.get("pathParameters") or {}
+    job_id = params.get("job_id")
+    run_id = params.get("screening_run_id")
+    if not job_id or not run_id:
+        return _response(400, {"error": "job_id and screening_run_id path parameters are required."})
+    try:
+        body = json.loads(event.get("body") or "{}")
+    except json.JSONDecodeError:
+        return _response(400, {"error": "Request body must be valid JSON."})
+    application_ids = body.get("application_ids")
+    if not isinstance(application_ids, list) or not application_ids:
+        return _response(400, {"error": "application_ids must be a non-empty array."})
+    if len(application_ids) > 50:
+        return _response(400, {"error": "A batch may contain at most 50 applications.", "code": "BATCH_LIMIT_EXCEEDED"})
+    if any(not isinstance(app_id, str) or not app_id.strip() for app_id in application_ids):
+        return _response(400, {"error": "Each application_id must be a non-empty string."})
+    # Stable de-duplication makes retries naturally idempotent.
+    application_ids = list(dict.fromkeys(app_id.strip() for app_id in application_ids))
+
+    with _get_mongo() as client:
+        db = client[MONGODB_DATABASE]
+        job = db["jobs"].find_one({"_id": job_id})
+        if not job or not job.get("tenant_id"):
+            return _response(404, {"error": "Job not found."})
+        tenant_id = job["tenant_id"]
+        membership = require_tenant_access(db["tenant_memberships"], auth, tenant_id, minimum_role="ADMIN")
+        if not membership:
+            return _response(403, {"error": "You do not have admin access to this job's tenant.", "code": "FORBIDDEN"})
+        run = db["screening_runs"].find_one({"_id": run_id, "job_id": job_id, "tenant_id": tenant_id})
+        if not run:
+            return _response(404, {"error": "Screening run not found."})
+        if run.get("phase4_status") != "COMPLETED":
+            return _response(409, {"error": "Recommendations can be confirmed only after Phase 4 completes.", "code": "ASSESSMENT_NOT_COMPLETED"})
+        rubric = job.get("rubric") or {}
+        if rubric.get("status") != "APPROVED" or not rubric.get("version"):
+            return _response(409, {"error": "The current job rubric is not approved.", "code": "RUBRIC_NOT_APPROVED"})
+
+        confirmed, already_confirmed, failures = [], [], []
+        now = _now_iso()
+        for application_id in application_ids:
+            app = db["applications"].find_one({
+                "_id": application_id,
+                "job_id": job_id,
+                "tenant_id": tenant_id,
+            })
+            if not app:
+                failures.append({"application_id": application_id, "code": "NOT_FOUND", "error": "Application not found in this job."})
+                continue
+            recommendation = app.get("recommendation")
+            target_decision = {
+                "RECOMMENDED_SHORTLIST": "SHORTLISTED",
+                "RECOMMENDED_REJECT": "REJECTED",
+            }.get(recommendation)
+            if not target_decision:
+                failures.append({"application_id": application_id, "code": "NO_CLEAR_RECOMMENDATION", "error": "Application is not eligible for batch confirmation."})
+                continue
+            if app.get("phase4_status") != "COMPLETED" or app.get("screening_run_id") != run_id:
+                failures.append({"application_id": application_id, "code": "STALE_RECOMMENDATION", "error": "Assessment is incomplete or belongs to another screening run."})
+                continue
+            provenance = app.get("recommendation_provenance") or {}
+            if (
+                provenance.get("screening_run_id") != run_id
+                or provenance.get("rubric_version") != rubric.get("version")
+                or provenance.get("resume_version") != app.get("current_resume_version")
+            ):
+                failures.append({"application_id": application_id, "code": "STALE_RECOMMENDATION", "error": "Recommendation provenance no longer matches the current resume or rubric."})
+                continue
+            existing_decision = app.get("decision", "UNDECIDED")
+            if existing_decision == target_decision:
+                already_confirmed.append(application_id)
+                continue
+            if existing_decision not in (None, "", "UNDECIDED"):
+                failures.append({"application_id": application_id, "code": "DECISION_CONFLICT", "error": "Application already has a different final decision."})
+                continue
+
+            updates = {
+                "decision": target_decision,
+                "decision_status": target_decision,
+                "status": target_decision,
+                "decision_confirmed_at": now,
+                "decision_confirmed_by": auth.user_sub,
+                "updated_at": now,
+            }
+            if target_decision == "REJECTED":
+                if app.get("pending_candidate_feedback"):
+                    updates["candidate_feedback"] = app["pending_candidate_feedback"]
+                    updates["pending_candidate_feedback"] = None
+                    updates["feedback_status"] = "PUBLISHED"
+                else:
+                    # Never make a second provider call during confirmation.
+                    updates["feedback_status"] = "UNAVAILABLE"
+            else:
+                updates["feedback_status"] = "NOT_APPLICABLE"
+            audit = {
+                "action": "BATCH_CONFIRM_RECOMMENDATION",
+                "recommendation": recommendation,
+                "decision": target_decision,
+                "screening_run_id": run_id,
+                "rubric_version": provenance["rubric_version"],
+                "resume_version": provenance["resume_version"],
+                "reviewer_sub": auth.user_sub,
+                "timestamp": now,
+            }
+            update_result = db["applications"].update_one(
+                {"_id": application_id, "job_id": job_id, "tenant_id": tenant_id, "decision": {"$in": [None, "", "UNDECIDED"]}},
+                {"$set": updates, "$push": {"decision_history": audit}},
+            )
+            if getattr(update_result, "matched_count", 1) != 1:
+                failures.append({"application_id": application_id, "code": "DECISION_CONFLICT", "error": "Decision changed while the batch was being confirmed."})
+                continue
+            confirmed.append({"application_id": application_id, "decision": target_decision, "feedback_status": updates["feedback_status"]})
+
+    return _response(200, {
+        "job_id": job_id,
+        "screening_run_id": run_id,
+        "requested_count": len(application_ids),
+        "confirmed_count": len(confirmed),
+        "already_confirmed_count": len(already_confirmed),
+        "failed_count": len(failures),
+        "confirmed": confirmed,
+        "already_confirmed": already_confirmed,
+        "failures": failures,
     })
 
 
@@ -1152,7 +1368,12 @@ def _post_review_queue_action(event: dict) -> dict:
                         if job and job.get("rubric"):
                             rubric_obj = JobRubric.model_validate(job["rubric"])
 
-                        if eval_data and rubric_obj:
+                        if app_doc and app_doc.get("pending_candidate_feedback"):
+                            # Publish the already-generated, candidate-safe
+                            # feedback only after an authorized final rejection.
+                            app_updates["candidate_feedback"] = app_doc["pending_candidate_feedback"]
+                            app_updates["pending_candidate_feedback"] = None
+                        elif eval_data and rubric_obj:
                             eval_obj = ResumeEvaluation.model_validate(eval_data)
                             fb_obj = generate_candidate_feedback(
                                 resume_id=candidate_id,
@@ -2170,6 +2391,8 @@ _ROUTES = {
     ("GET",    "/jobs/{job_id}/applications/{application_id}"):    _get_application,
     ("DELETE", "/jobs/{job_id}/applications/{application_id}"):    _delete_application,
     ("POST",   "/jobs/{job_id}/screening"):                        _post_screening,
+    ("POST",   "/jobs/{job_id}/screening-runs/{screening_run_id}/phase4"): _post_resume_phase4,
+    ("POST",   "/jobs/{job_id}/screening-runs/{screening_run_id}/decisions/batch"): _post_batch_confirm_recommendations,
     ("GET",    "/jobs/{job_id}/screening-results"):                _get_screening_results,
     ("GET",    "/screening-runs/{screening_run_id}"):              _get_screening_run_by_id,
     ("GET",    "/tenants/{tenant_id}/members"):                    _get_tenant_members,

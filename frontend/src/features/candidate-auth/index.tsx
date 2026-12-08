@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
-import { Sparkles, ArrowRight, ShieldCheck, Mail, Lock, User, AlertCircle, CheckCircle2 } from "lucide-react";
+import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { useAuth } from "@/features/auth/AuthContext";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/toast";
 import { forgotPassword, confirmForgotPassword } from "@/lib/auth/cognito";
+import { RecruitAILogo } from "@/components/shared/RecruitAILogo";
 
 export const CandidateLoginPage: React.FC = () => {
   const { loginCandidate } = useAuth();
@@ -18,6 +19,7 @@ export const CandidateLoginPage: React.FC = () => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
   // Return to intended location if applying, else /candidate/dashboard
   const from = (location.state as any)?.from?.pathname || "/candidate/dashboard";
@@ -45,14 +47,12 @@ export const CandidateLoginPage: React.FC = () => {
   return (
     <div className="w-full max-w-md mx-auto space-y-6 py-8 animate-in fade-in-50 duration-300">
       <div className="text-center space-y-2">
-        <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white shadow-lg shadow-blue-500/25 mb-1">
-          <Sparkles className="h-6 w-6" />
-        </div>
+        <div className="flex justify-center"><RecruitAILogo /></div>
         <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground">
-          Candidate Sign In
+          Welcome back
         </h1>
         <p className="text-xs sm:text-sm text-muted-foreground">
-          Access all your job applications, track screening, and view evaluation feedback
+          Sign in to manage your applications and updates.
         </p>
       </div>
 
@@ -85,16 +85,16 @@ export const CandidateLoginPage: React.FC = () => {
                   Forgot password?
                 </Link>
               </div>
-              <Input
+              <div className="relative"><Input
                 id="password"
-                type="password"
+                type={showPassword ? "text" : "password"}
                 placeholder="••••••••"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
                 disabled={loading}
                 autoComplete="current-password"
-              />
+              /><button type="button" onClick={() => setShowPassword(!showPassword)} className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground" aria-label={showPassword ? "Hide password" : "Show password"}>{showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button></div>
             </div>
 
             <Button
@@ -103,7 +103,7 @@ export const CandidateLoginPage: React.FC = () => {
               variant="gradient"
               className="w-full font-bold py-5 text-sm gap-2 mt-2"
             >
-              {loading ? "Signing In..." : "Sign In with Cognito"}
+              {loading ? "Signing in…" : "Sign in"}
               {!loading && <ArrowRight className="h-4 w-4" />}
             </Button>
           </form>
@@ -183,15 +183,13 @@ export const CandidateSignUpPage: React.FC = () => {
   return (
     <div className="w-full max-w-md mx-auto space-y-6 py-8 animate-in fade-in-50 duration-300">
       <div className="text-center space-y-2">
-        <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white shadow-lg mb-1">
-          <Sparkles className="h-6 w-6" />
-        </div>
+        <div className="flex justify-center"><RecruitAILogo /></div>
         <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground">
-          {step === "register" ? "Create Candidate Account" : "Verify Your Email"}
+          {step === "register" ? "Create your account" : "Verify your email"}
         </h1>
         <p className="text-xs sm:text-sm text-muted-foreground">
           {step === "register"
-            ? "Sign up to 1-click apply and track applications across companies"
+            ? "Apply to roles and follow your applications in one place."
             : `Enter the code sent to ${email}`}
         </p>
       </div>

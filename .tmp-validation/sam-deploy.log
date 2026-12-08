@@ -1,0 +1,164 @@
+
+	Managed S3 bucket: aws-sam-cli-managed-default-samclisourcebucket-qpoqum7qfofv
+	Auto resolution of buckets can be turned off by setting resolve_s3=False
+	To use a specific S3 bucket, set --s3-bucket=<bucket_name>
+	Above settings can be stored in samconfig.toml
+
+	Deploying with following values
+	===============================
+	Stack name                   : resume-screening-saas
+	Region                       : ap-south-1
+	Confirm changeset            : False
+	Disable rollback             : False
+	Deployment s3 bucket         : aws-sam-cli-managed-default-samclisourcebucket-qpoqum7qfofv
+	Capabilities                 : ["CAPABILITY_IAM"]
+	Parameter overrides          : {"StageName": "dev", "ResumeBucketName": "ai-resume-screening-dev-761595200930", "MongoDbUri": "*****", "VoyageApiKey": "*****", "GroqApiKey": "*****"}
+	Signing Profiles             : {}
+
+Initiating deployment
+=====================
+
+
+
+Waiting for changeset to be created..
+
+CloudFormation stack changeset
+-------------------------------------------------------------------------------------------------
+Operation                LogicalResourceId        ResourceType             Replacement            
+-------------------------------------------------------------------------------------------------
++ Add                    ApplicationApiHandlerC   AWS::Lambda::Permissio   N/A                    
+                         onfirmRecommendationsB   n                                               
+                         atchPermissionStage                                                      
++ Add                    ApplicationApiHandlerR   AWS::Lambda::Permissio   N/A                    
+                         esumePhase4PermissionS   n                                               
+                         tage                                                                     
++ Add                    ResumeScreeningApiDepl   AWS::ApiGateway::Deplo   N/A                    
+                         oyment789efc8c6e         yment                                           
+* Modify                 ApplicationApiHandler    AWS::Lambda::Function    False                  
+* Modify                 IndexingWorker           AWS::Lambda::Function    False                  
+* Modify                 PostConfirmationPermis   AWS::Lambda::Permissio   Conditional            
+                         sion                     n                                               
+* Modify                 PostConfirmationWorker   AWS::Lambda::Function    False                  
+* Modify                 ResumeScreeningApiStag   AWS::ApiGateway::Stage   False                  
+                         e                                                                        
+* Modify                 ResumeScreeningApi       AWS::ApiGateway::RestA   False                  
+                                                  pi                                              
+* Modify                 ResumeScreeningUserPoo   AWS::Cognito::UserPool   False                  
+                         l                                                                        
+* Modify                 ScreeningWorkerRole      AWS::IAM::Role           False                  
+* Modify                 ScreeningWorker          AWS::Lambda::Function    False                  
+- Delete                 ResumeScreeningApiDepl   AWS::ApiGateway::Deplo   N/A                    
+                         oyment6f99e5f189         yment                                           
+-------------------------------------------------------------------------------------------------
+
+
+Changeset created successfully. arn:aws:cloudformation:ap-south-1:761595200930:changeSet/samcli-deploy1796646508/26744cdf-ff78-4355-89f8-399f1bed9b19
+
+
+2026-12-07 17:58:56 - Waiting for stack create/update to complete
+
+CloudFormation events from stack operations (refresh every 5.0 seconds)
+-------------------------------------------------------------------------------------------------
+ResourceStatus           ResourceType             LogicalResourceId        ResourceStatusReason   
+-------------------------------------------------------------------------------------------------
+UPDATE_IN_PROGRESS       AWS::CloudFormation::S   resume-screening-saas    User Initiated         
+                         tack                                                                     
+UPDATE_IN_PROGRESS       AWS::IAM::Role           ScreeningWorkerRole      -                      
+UPDATE_IN_PROGRESS       AWS::Lambda::Function    PostConfirmationWorker   -                      
+UPDATE_IN_PROGRESS       AWS::Lambda::Function    IndexingWorker           -                      
+UPDATE_IN_PROGRESS       AWS::Lambda::Function    ApplicationApiHandler    -                      
+UPDATE_COMPLETE          AWS::Lambda::Function    PostConfirmationWorker   -                      
+UPDATE_COMPLETE          AWS::Lambda::Function    ApplicationApiHandler    -                      
+UPDATE_COMPLETE          AWS::Lambda::Function    IndexingWorker           -                      
+UPDATE_IN_PROGRESS       AWS::ApiGateway::RestA   ResumeScreeningApi       -                      
+                         pi                                                                       
+UPDATE_COMPLETE          AWS::ApiGateway::RestA   ResumeScreeningApi       -                      
+                         pi                                                                       
+CREATE_IN_PROGRESS       AWS::ApiGateway::Deplo   ResumeScreeningApiDepl   -                      
+                         yment                    oyment789efc8c6e                                
+CREATE_IN_PROGRESS       AWS::Lambda::Permissio   ApplicationApiHandlerC   -                      
+                         n                        onfirmRecommendationsB                          
+                                                  atchPermissionStage                             
+CREATE_IN_PROGRESS       AWS::Lambda::Permissio   ApplicationApiHandlerR   -                      
+                         n                        esumePhase4PermissionS                          
+                                                  tage                                            
+CREATE_IN_PROGRESS       AWS::Lambda::Permissio   ApplicationApiHandlerR   Resource creation      
+                         n                        esumePhase4PermissionS   Initiated              
+                                                  tage                                            
+CREATE_IN_PROGRESS       AWS::Lambda::Permissio   ApplicationApiHandlerC   Resource creation      
+                         n                        onfirmRecommendationsB   Initiated              
+                                                  atchPermissionStage                             
+CREATE_COMPLETE          AWS::Lambda::Permissio   ApplicationApiHandlerR   -                      
+                         n                        esumePhase4PermissionS                          
+                                                  tage                                            
+CREATE_COMPLETE          AWS::Lambda::Permissio   ApplicationApiHandlerC   -                      
+                         n                        onfirmRecommendationsB                          
+                                                  atchPermissionStage                             
+CREATE_IN_PROGRESS       AWS::ApiGateway::Deplo   ResumeScreeningApiDepl   Resource creation      
+                         yment                    oyment789efc8c6e         Initiated              
+CREATE_COMPLETE          AWS::ApiGateway::Deplo   ResumeScreeningApiDepl   -                      
+                         yment                    oyment789efc8c6e                                
+UPDATE_IN_PROGRESS       AWS::ApiGateway::Stage   ResumeScreeningApiStag   -                      
+                                                  e                                               
+UPDATE_COMPLETE          AWS::ApiGateway::Stage   ResumeScreeningApiStag   -                      
+                                                  e                                               
+UPDATE_COMPLETE          AWS::IAM::Role           ScreeningWorkerRole      -                      
+UPDATE_IN_PROGRESS       AWS::Lambda::Function    ScreeningWorker          -                      
+UPDATE_COMPLETE          AWS::Lambda::Function    ScreeningWorker          -                      
+UPDATE_COMPLETE_CLEANU   AWS::CloudFormation::S   resume-screening-saas    -                      
+P_IN_PROGRESS            tack                                                                     
+DELETE_IN_PROGRESS       AWS::ApiGateway::Deplo   ResumeScreeningApiDepl   -                      
+                         yment                    oyment6f99e5f189                                
+DELETE_COMPLETE          AWS::ApiGateway::Deplo   ResumeScreeningApiDepl   -                      
+                         yment                    oyment6f99e5f189                                
+UPDATE_COMPLETE          AWS::CloudFormation::S   resume-screening-saas    -                      
+                         tack                                                                     
+-------------------------------------------------------------------------------------------------
+
+CloudFormation outputs from deployed stack
+-------------------------------------------------------------------------------------------------
+Outputs                                                                                         
+-------------------------------------------------------------------------------------------------
+Key                 CognitoHostedUiBaseUrl                                                      
+Description         Base URL for Cognito Hosted UI (for testing sign-up/login)                  
+Value               https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_0jQ33OKwk           
+
+Key                 MongoDbUriSecretArn                                                         
+Description         ARN of the Secrets Manager secret holding the MongoDB URI                   
+Value               arn:aws:secretsmanager:ap-south-1:761595200930:secret:/resume-              
+screening/dev/mongodb-uri-iLcOWT                                                                
+
+Key                 CognitoUserPoolClientId                                                     
+Description         Cognito App Client ID (needed for frontend Amplify config ? no secret)      
+Value               7cu49634tijn7m70lhekvhuknj                                                  
+
+Key                 CognitoUserPoolId                                                           
+Description         Cognito User Pool ID (needed for frontend Amplify config)                   
+Value               ap-south-1_0jQ33OKwk                                                        
+
+Key                 ApiEndpoint                                                                 
+Description         Base URL for the Resume Screening REST API                                  
+Value               https://vxbiq8rt27.execute-api.ap-south-1.amazonaws.com/dev                 
+
+Key                 ScreeningQueueUrl                                                           
+Description         SQS URL for Phase 2+3 Screening Queue                                       
+Value               https://sqs.ap-south-1.amazonaws.com/761595200930/resume-screening-dev      
+
+Key                 GroqApiKeySecretArn                                                         
+Description         ARN of the Secrets Manager secret holding the Groq API key                  
+Value               arn:aws:secretsmanager:ap-south-1:761595200930:secret:/resume-              
+screening/dev/groq-api-key-al9Hdq                                                               
+
+Key                 IndexingQueueUrl                                                            
+Description         SQS URL for Phase 2 Indexing Queue                                          
+Value               https://sqs.ap-south-1.amazonaws.com/761595200930/resume-indexing-dev       
+
+Key                 VoyageApiKeySecretArn                                                       
+Description         ARN of the Secrets Manager secret holding the Voyage API key                
+Value               arn:aws:secretsmanager:ap-south-1:761595200930:secret:/resume-              
+screening/dev/voyage-api-key-CIDQFy                                                             
+-------------------------------------------------------------------------------------------------
+
+
+Successfully created/updated stack - resume-screening-saas in ap-south-1
+

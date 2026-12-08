@@ -1,0 +1,3 @@
+Building codeuri: D:\ResumeProjCodex\.lambda-src\screening-worker runtime: python3.13 architecture: x86_64 functions: ScreeningWorker
+ Running PythonPipBuilder:ResolveDependencies
+ Running PythonPipBuilder:CopySource

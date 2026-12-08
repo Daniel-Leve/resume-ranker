@@ -45,16 +45,24 @@ FUNCTIONS: dict[str, dict[str, object]] = {
             "boto3==1.43.98",
             "certifi==2026.7.22",
             "pymongo==4.18.1",
+            "python-dotenv==1.2.3",
             "voyageai==0.5.0",
         ),
     },
     "screening-worker": {
-        "packages": ("api", "phase2", "phase3"),
+        # Phase 4 is executed by this existing SQS worker after ranking and when
+        # a recruiter resumes an already-ranked run.  Keep its runtime modules
+        # and direct dependencies with the worker; do not fall back to copying
+        # the repository root into every Lambda artifact.
+        "packages": ("api", "phase2", "phase3", "phase4"),
         "requirements": (
             "boto3==1.43.98",
             "certifi==2026.7.22",
             "pymongo==4.18.1",
+            "python-dotenv==1.2.3",
             "voyageai==0.5.0",
+            "groq>=0.11.0",
+            "rapidfuzz>=3.0.0",
         ),
     },
 }

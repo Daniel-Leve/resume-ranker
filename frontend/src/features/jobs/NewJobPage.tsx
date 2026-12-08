@@ -45,7 +45,7 @@ export const NewJobPage: React.FC = () => {
       });
 
       // Navigate to Rubric Studio for this newly created job
-      navigate(`/recruiter/jobs/${created.job_id}/rubric`);
+      navigate(`/recruiter/jobs/${created.job_id}`);
     } catch (err: any) {
       toast({
         title: "Creation Failed",

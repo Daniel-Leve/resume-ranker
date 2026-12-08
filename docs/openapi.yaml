@@ -847,6 +847,94 @@ paths:
               schema:
                 $ref: '#/components/schemas/ScreeningRun'
 
+  /jobs/{job_id}/screening-runs/{screening_run_id}/phase4:
+    post:
+      summary: Start or resume Phase 4 assessment
+      description: >-
+        Queues a bounded rubric assessment for an existing run whose Phase 3
+        ranking is complete. Requires an approved rubric and ADMIN membership.
+        Reuses stored indexed resume chunks and never reruns Voyage retrieval or
+        reranking.
+      security:
+        - CognitoAuth: []
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: {type: string}
+        - name: screening_run_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '202':
+          description: Phase 4 assessment queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [screening_run_id, status, phase4_status, message]
+                properties:
+                  screening_run_id: {type: string}
+                  status: {type: string, enum: [QUEUED_PHASE4]}
+                  phase4_status: {type: string, enum: [QUEUED]}
+                  message: {type: string}
+        '403': {description: Recruiter is not an admin in the owning tenant.}
+        '404': {description: Job or screening run not found.}
+        '409': {description: "Phase 3 has not completed, rubric is not approved, or assessment is already active."}
+
+  /jobs/{job_id}/screening-runs/{screening_run_id}/decisions/batch:
+    post:
+      summary: Confirm clear recommendations in a batch
+      description: >-
+        Explicitly confirms stored Phase 4 shortlist or rejection recommendations.
+        Requires ADMIN membership. The server derives recommendation and decision
+        from current persisted assessment provenance; client-supplied labels are ignored.
+      security:
+        - CognitoAuth: []
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: {type: string}
+        - name: screening_run_id
+          in: path
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [application_ids]
+              properties:
+                application_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items: {type: string}
+      responses:
+        '200':
+          description: Batch processed; individual failures are returned without discarding successful confirmations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [requested_count, confirmed_count, already_confirmed_count, failed_count, confirmed, failures]
+                properties:
+                  requested_count: {type: integer}
+                  confirmed_count: {type: integer}
+                  already_confirmed_count: {type: integer}
+                  failed_count: {type: integer}
+                  confirmed: {type: array, items: {type: object}}
+                  already_confirmed: {type: array, items: {type: string}}
+                  failures: {type: array, items: {type: object}}
+        '400': {description: Invalid or oversized application ID batch.}
+        '403': {description: Recruiter is not an admin in the owning tenant.}
+        '404': {description: Job or screening run not found.}
+        '409': {description: Phase 4 or rubric prerequisites are not current.}
+
   /screening-runs/{screening_run_id}:
     get:
       summary: Get Specific Screening Run

@@ -146,13 +146,12 @@ export const JobsListPage: React.FC = () => {
                   </TableCell>
                   <TableCell className="text-sm text-slate-600">
                     <span className="font-semibold text-slate-900">
-                      {job.final_shortlisted_candidates_count || 5}
-                    </span>{" "}
-                    slots
+                      {job.final_shortlisted_candidates_count ?? "Not provided"}
+                    </span>{typeof job.final_shortlisted_candidates_count === "number" ? " slots" : ""}
                   </TableCell>
                   <TableCell>
-                    <Badge variant={job.status === "ACTIVE" || !job.status ? "success" : "secondary"}>
-                      {job.status || "ACTIVE"}
+                    <Badge variant={job.status === "OPEN" || job.status === "ACTIVE" ? "success" : "secondary"}>
+                      {job.status || "Not provided"}
                     </Badge>
                   </TableCell>
                   <TableCell>
@@ -165,9 +164,10 @@ export const JobsListPage: React.FC = () => {
                     )}
                   </TableCell>
                   <TableCell className="text-sm text-slate-500">
-                    {job.created_at ? formatDate(job.created_at) : "Recent"}
+                    {job.created_at ? formatDate(job.created_at) : "Not provided"}
                   </TableCell>
                   <TableCell className="text-right space-x-2">
+                    <Button size="sm" variant="ghost" onClick={() => navigate(`/recruiter/jobs/${job.job_id}`)}>View job</Button>
                     <Button
                       size="sm"
                       variant="outline"

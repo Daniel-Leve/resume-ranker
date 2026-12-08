@@ -1,0 +1,49 @@
+{
+  "job_id": "backend-eng",
+  "phase": "phase4",
+  "explanation_version": "1.0.0",
+  "generator_type": "deterministic",
+  "candidate_count": 1,
+  "candidates": [
+    {
+      "candidate_id": "cand_01",
+      "rerank_rank": 1,
+      "summary": "Ranked #1 by semantic reranking. No retrieved resume chunks were available to evaluate requirement alignment.",
+      "matched_sections": [
+        "skills"
+      ],
+      "supporting_evidence": [],
+      "requirement_alignment": [
+        {
+          "requirement": "Python microservices",
+          "category": "required",
+          "status": "not_established",
+          "supporting_chunks": [],
+          "evidence_excerpts": [],
+          "rationale": "No candidate resume chunks were found to verify this requirement."
+        },
+        {
+          "requirement": "Docker containerization",
+          "category": "required",
+          "status": "not_established",
+          "supporting_chunks": [],
+          "evidence_excerpts": [],
+          "rationale": "No candidate resume chunks were found to verify this requirement."
+        }
+      ],
+      "evidence_gaps": [
+        "Requirement 'Python microservices' was not established (no retrieved chunk content available).",
+        "Requirement 'Docker containerization' was not established (no retrieved chunk content available)."
+      ],
+      "limitations": [
+        "Explanations reflect only the resume chunks retrieved and evaluated in Phases 2 and 3, not the full un-chunked resume or full candidate background.",
+        "Reranker rank reflects overall semantic relevance to the job description, not an isolated sum or arithmetic score of individual requirements.",
+        "Unestablished requirements indicate absence of direct evidence in retrieved resume chunks, not confirmed lack of candidate qualification.",
+        "No protected personal characteristics (e.g. age, gender, ethnicity) are evaluated or utilized in ranking or explainability.",
+        "No chunk texts were available for this candidate; requirement alignment could not be verified."
+      ],
+      "explanation_version": "1.0.0",
+      "rerank_score": 0.88
+    }
+  ]
+}

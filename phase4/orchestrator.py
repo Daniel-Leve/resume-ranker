@@ -74,6 +74,7 @@ class Phase4Orchestrator:
         phase3_results: Optional[Dict[str, Any]] = None,
         rubric: Optional[JobRubric] = None,
         tenant_id: Optional[str] = None,
+        max_evaluations: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Evaluate a batch of resumes against the approved rubric.
@@ -84,6 +85,9 @@ class Phase4Orchestrator:
             phase3_results: Optional Phase 3 rerank output containing shortlisted candidate IDs and ranks.
             rubric: Optional pre-loaded JobRubric. If None, loaded from disk.
             tenant_id: Optional tenant identifier for multitenant isolation.
+            max_evaluations: Optional bounded work limit for one asynchronous
+                invocation. Remaining resumes are reported as pending so the
+                caller can safely resume without repeating completed work.
 
         Returns:
             Dictionary with batch execution status, counts by state, and results.
@@ -125,6 +129,10 @@ class Phase4Orchestrator:
         logger.info("Starting Phase 4 evaluation for job %s (%d resumes)...", jd_id, total_resumes)
 
         for idx, resume_item in enumerate(resumes):
+            if max_evaluations is not None and evaluated_count >= max_evaluations:
+                logger.info("Bounded Phase 4 batch reached %d evaluations.", max_evaluations)
+                pending_count = total_resumes - idx
+                break
             resume_id = resume_item.get("resume_id") or f"resume_{idx+1}"
             raw_text = resume_item.get("raw_text") or resume_item.get("text") or ""
             cand_name = resume_item.get("candidate_name")
