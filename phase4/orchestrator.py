@@ -249,7 +249,9 @@ class Phase4Orchestrator:
                 rerank_rank=ranks_by_cand.get(resume_id),
             )
 
-            # 9. Route to Review Queue or Generate Final Outputs
+            # 9. Route exceptional cases to review, or generate a clear
+            # recommendation from the reconciled rubric outcome.  Do not use
+            # Phase 3 shortlist capacity to overwrite the rubric outcome.
             if recon.decision == "HUMAN_REVIEW":
                 human_review_count += 1
                 q_item = self.review_queue.enqueue(
@@ -258,6 +260,7 @@ class Phase4Orchestrator:
                     job_id=jd_id,
                     tenant_id=tenant_id,
                     flag_reasons=recon.flag_notes,
+                    reason=recon.reason,
                     rerank_rank=ranks_by_cand.get(resume_id),
                     weighted_score=recon.weighted_score,
                     payload={
@@ -286,15 +289,10 @@ class Phase4Orchestrator:
                 rep_dict = rep.model_dump()
                 rep_dict["final_score"] = round(recon.weighted_score * 100, 1)
                 rep_dict["decision"] = "UNDECIDED"
+                rep_dict["recommendation"] = "NEEDS_REVIEW"
+                rep_dict["recommendation_reason"] = recon.reason
+                rep_dict["reconciliation"] = recon.model_dump()
                 rep_dict["rubric_version"] = active_rubric.version
-                rep_dict["criteria_scores"] = [
-                    {
-                        "criterion_name": m.get("description", m.get("criterion_id")),
-                        "score": 5 if m.get("status") == "met" else (3 if m.get("status") == "partial" else 1),
-                        "evidence_quote": _format_evidence_quote(m),
-                    }
-                    for m in rep_dict.get("match_matrix", [])
-                ]
 
                 candidate_results[resume_id] = {
                     "candidate_id": resume_id,
@@ -308,31 +306,28 @@ class Phase4Orchestrator:
                 }
             else:
                 auto_count += 1
-                if is_shortlisted:
-                    rep = generate_hr_report(
-                        candidate_id=resume_id,
-                        job_id=jd_id,
-                        evaluation=evaluation_obj,
-                        rubric=active_rubric,
-                        reconciliation=recon,
-                        candidate_name=cand_name,
-                        application_id=app_id,
-                        rerank_rank=ranks_by_cand.get(resume_id),
-                        rerank_score=scores_by_cand.get(resume_id),
-                    )
-                    hr_reports.append(rep)
-                    rep_dict = rep.model_dump()
-                    rep_dict["final_score"] = round(recon.weighted_score * 100, 1)
-                    rep_dict["decision"] = "SHORTLISTED"
-                    rep_dict["rubric_version"] = active_rubric.version
-                    rep_dict["criteria_scores"] = [
-                        {
-                            "criterion_name": m.get("description", m.get("criterion_id")),
-                            "score": 5 if m.get("status") == "met" else (3 if m.get("status") == "partial" else 1),
-                            "evidence_quote": _format_evidence_quote(m),
-                        }
-                        for m in rep_dict.get("match_matrix", [])
-                    ]
+                rep = generate_hr_report(
+                    candidate_id=resume_id,
+                    job_id=jd_id,
+                    evaluation=evaluation_obj,
+                    rubric=active_rubric,
+                    reconciliation=recon,
+                    candidate_name=cand_name,
+                    application_id=app_id,
+                    rerank_rank=ranks_by_cand.get(resume_id),
+                    rerank_score=scores_by_cand.get(resume_id),
+                )
+                hr_reports.append(rep)
+                rep_dict = rep.model_dump()
+                rep_dict["final_score"] = round(recon.weighted_score * 100, 1)
+                rep_dict["decision"] = "SHORTLISTED" if recon.recommendation == "SHORTLIST" else "REJECTED"
+                rep_dict["recommendation"] = (
+                    "RECOMMENDED_SHORTLIST" if recon.recommendation == "SHORTLIST" else "RECOMMENDED_REJECT"
+                )
+                rep_dict["recommendation_reason"] = recon.reason
+                rep_dict["reconciliation"] = recon.model_dump()
+                rep_dict["rubric_version"] = active_rubric.version
+                if recon.recommendation == "SHORTLIST":
                     candidate_results[resume_id] = {
                         "candidate_id": resume_id,
                         "application_id": app_id,
@@ -355,6 +350,7 @@ class Phase4Orchestrator:
                         "decision": "REJECTED",
                         "weighted_score": recon.weighted_score,
                         "reconciliation": recon.model_dump(),
+                        "hr_report": rep_dict,
                         "feedback": fb.model_dump(),
                     }
 

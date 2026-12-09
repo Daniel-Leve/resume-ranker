@@ -843,6 +843,108 @@ def _post_batch_confirm_recommendations(event: dict) -> dict:
     })
 
 
+def _post_reconcile_phase4_recommendations(event: dict) -> dict:
+    """Safely re-reconcile stored review assessments without calling AI services.
+
+    Only ADMINs may invoke this recovery action. It accepts application IDs and
+    reuses the verified evaluation retained in a tenant-scoped review-queue
+    payload. It refuses stale run, rubric, resume-version, assessment, and
+    final-decision states, so it cannot overwrite recruiter decisions or cause
+    extraction, indexing, reranking, or provider calls.
+    """
+    auth, err = _require_auth(event)
+    if err:
+        return err
+    params = event.get("pathParameters") or {}
+    job_id, run_id = params.get("job_id"), params.get("screening_run_id")
+    if not job_id or not run_id:
+        return _response(400, {"error": "job_id and screening_run_id path parameters are required."})
+    try:
+        application_ids = json.loads(event.get("body") or "{}").get("application_ids")
+    except json.JSONDecodeError:
+        return _response(400, {"error": "Request body must be valid JSON."})
+    if (not isinstance(application_ids, list) or not application_ids or len(application_ids) > 50
+            or any(not isinstance(value, str) or not value.strip() for value in application_ids)):
+        return _response(400, {"error": "application_ids must contain 1 to 50 non-empty strings."})
+    application_ids = list(dict.fromkeys(value.strip() for value in application_ids))
+
+    from phase4.generators import generate_candidate_feedback, generate_hr_report
+    from phase4.reconciler import reconcile_decision
+    from phase4.schemas import JobRubric, ResumeEvaluation
+
+    with _get_mongo() as client:
+        db = client[MONGODB_DATABASE]
+        job = db["jobs"].find_one({"_id": job_id})
+        if not job or not job.get("tenant_id"):
+            return _response(404, {"error": "Job not found."})
+        tenant_id = job["tenant_id"]
+        if not require_tenant_access(db["tenant_memberships"], auth, tenant_id, minimum_role="ADMIN"):
+            return _response(403, {"error": "You do not have admin access to this job's tenant.", "code": "FORBIDDEN"})
+        run = db["screening_runs"].find_one({"_id": run_id, "job_id": job_id, "tenant_id": tenant_id})
+        if not run or run.get("phase4_status") != "COMPLETED":
+            return _response(409, {"error": "A completed Phase 4 screening run is required.", "code": "ASSESSMENT_NOT_COMPLETED"})
+        rubric_data = job.get("rubric") or {}
+        if rubric_data.get("status") != "APPROVED" or not rubric_data.get("version"):
+            return _response(409, {"error": "The current job rubric is not approved.", "code": "RUBRIC_NOT_APPROVED"})
+        rubric = JobRubric.model_validate(rubric_data)
+        candidates = run.get("candidates") or []
+        shortlisted_ids = {str(c.get("candidate_id")) for c in candidates if c.get("candidate_id")}
+        reconciled, unchanged, failures = [], [], []
+        now = _now_iso()
+
+        for application_id in application_ids:
+            app = db["applications"].find_one({"_id": application_id, "job_id": job_id, "tenant_id": tenant_id})
+            if not app:
+                failures.append({"application_id": application_id, "code": "NOT_FOUND"})
+                continue
+            if app.get("decision") not in (None, "", "UNDECIDED"):
+                unchanged.append({"application_id": application_id, "code": "FINAL_DECISION_PRESERVED"})
+                continue
+            provenance = app.get("recommendation_provenance") or {}
+            if (app.get("phase4_status") != "COMPLETED" or app.get("screening_run_id") != run_id
+                    or provenance.get("screening_run_id") != run_id
+                    or provenance.get("rubric_version") != rubric.version
+                    or provenance.get("resume_version") != app.get("current_resume_version")):
+                failures.append({"application_id": application_id, "code": "STALE_ASSESSMENT"})
+                continue
+            candidate_id = str(app.get("candidate_id") or application_id)
+            review = db["phase4_review_queue"].find_one({
+                "job_id": job_id, "tenant_id": tenant_id, "status": "NEEDS_REVIEW",
+                "$or": [{"candidate_id": candidate_id}, {"resume_id": candidate_id}],
+            })
+            payload = (review or {}).get("payload") or {}
+            if payload.get("application_id") != application_id:
+                failures.append({"application_id": application_id, "code": "ASSESSMENT_MISMATCH"})
+                continue
+            try:
+                evaluation = ResumeEvaluation.model_validate(payload["evaluation"])
+            except (KeyError, ValueError, TypeError):
+                failures.append({"application_id": application_id, "code": "ASSESSMENT_UNAVAILABLE"})
+                continue
+            candidate = next((c for c in candidates if c.get("application_id") == application_id or str(c.get("candidate_id")) == candidate_id), {})
+            recon = reconcile_decision(candidate_id, candidate_id in shortlisted_ids, evaluation, rubric, candidate.get("rerank_rank"))
+            if recon.recommendation == "NEEDS_REVIEW":
+                if review:
+                    db["phase4_review_queue"].update_one({"_id": review.get("_id")}, {"$set": {"reason": recon.reason, "flag_reasons": recon.flag_notes, "payload.reconciliation": recon.model_dump(), "updated_at": now}})
+                unchanged.append({"application_id": application_id, "code": "STILL_REQUIRES_REVIEW", "reason": recon.reason})
+                continue
+            raw_decision = "SHORTLISTED" if recon.recommendation == "SHORTLIST" else "REJECTED"
+            report = generate_hr_report(candidate_id, job_id, evaluation, rubric, recon, app.get("candidate_name"), application_id, candidate.get("rerank_rank"), candidate.get("rerank_score")).model_dump()
+            recommendation = "RECOMMENDED_SHORTLIST" if raw_decision == "SHORTLISTED" else "RECOMMENDED_REJECT"
+            report.update({"final_score": round(recon.weighted_score * 100, 1), "decision": raw_decision, "recommendation": recommendation, "recommendation_reason": recon.reason, "reconciliation": recon.model_dump(), "rubric_version": rubric.version})
+            updates = {"recommendation": recommendation, "recommendation_source": "PHASE4_RECONCILIATION", "recommendation_reason": recon.reason, "reconciliation": recon.model_dump(), "hr_report": report, "review_status": None, "updated_at": now}
+            if raw_decision == "REJECTED":
+                updates["pending_candidate_feedback"] = generate_candidate_feedback(candidate_id, job_id, evaluation, rubric).model_dump()
+            db["applications"].update_one({"_id": application_id, "job_id": job_id, "tenant_id": tenant_id}, {"$set": updates})
+            if review:
+                db["phase4_review_queue"].update_one({"_id": review.get("_id")}, {"$set": {"status": "RECONCILED", "reconciled_at": now, "reconciled_by": auth.user_sub, "payload.reconciliation": recon.model_dump()}})
+            candidate.update({"recommendation": recommendation, "recommendation_reason": recon.reason, "reconciliation": recon.model_dump(), "assessment_status": "COMPLETED", "hr_report": report})
+            reconciled.append({"application_id": application_id, "recommendation": recommendation, "reason": recon.reason})
+
+        db["screening_runs"].update_one({"_id": run_id, "job_id": job_id, "tenant_id": tenant_id}, {"$set": {"candidates": candidates, "updated_at": now}})
+    return _response(200, {"job_id": job_id, "screening_run_id": run_id, "reconciled": reconciled, "unchanged": unchanged, "failures": failures})
+
+
 def _get_screening_results(event: dict) -> dict:
     """
     GET /jobs/{job_id}/screening-results  [PROTECTED — requires MEMBER role]
@@ -2393,6 +2495,7 @@ _ROUTES = {
     ("POST",   "/jobs/{job_id}/screening"):                        _post_screening,
     ("POST",   "/jobs/{job_id}/screening-runs/{screening_run_id}/phase4"): _post_resume_phase4,
     ("POST",   "/jobs/{job_id}/screening-runs/{screening_run_id}/decisions/batch"): _post_batch_confirm_recommendations,
+    ("POST",   "/jobs/{job_id}/screening-runs/{screening_run_id}/reconcile"): _post_reconcile_phase4_recommendations,
     ("GET",    "/jobs/{job_id}/screening-results"):                _get_screening_results,
     ("GET",    "/screening-runs/{screening_run_id}"):              _get_screening_run_by_id,
     ("GET",    "/tenants/{tenant_id}/members"):                    _get_tenant_members,

@@ -194,7 +194,7 @@ class TestScreeningWorkerPhase4Integration:
         assert app_update_set["screened_at"] in app_update_set or "screened_at" in app_update_set
         assert app_update_set["hr_report"] == mock_p4_eval_result["candidate_results"]["cand-001"]["hr_report"]
 
-    def test_run_screening_routes_candidate_with_missing_must_haves_to_human_review(self):
+    def test_run_screening_persists_clear_rejection_and_reconciliation_reason(self):
         approved_rubric = JobRubric(
             jd_id="job-101",
             version="v1",
@@ -275,30 +275,35 @@ class TestScreeningWorkerPhase4Integration:
 
         mock_rerank = [{"index": 0, "relevance_score": 0.42}]
 
-        # Candidate ranked #1 in search but failed must-have -> HUMAN_REVIEW, UNDECIDED
+        # A complete, reliable must-have gap can be a clear rejection even when
+        # the candidate is inside the Phase 3 subset.
         mock_p4_eval_result = {
             "job_id": "job-101",
             "status": "COMPLETED",
             "evaluated_count": 1,
-            "auto_decisions": 0,
-            "human_review_queue": 1,
+            "auto_decisions": 1,
+            "human_review_queue": 0,
             "candidate_results": {
                 "cand-daniel": {
                     "candidate_id": "cand-daniel",
                     "application_id": "app-002",
-                    "decision": "UNDECIDED",
-                    "review_status": "HUMAN_REVIEW",
+                    "decision": "REJECTED",
                     "weighted_score": 0.0,
-                    "reconciliation": {"decision": "HUMAN_REVIEW", "weighted_score": 0.0},
+                    "reconciliation": {
+                        "decision": "AUTO",
+                        "recommendation": "REJECT",
+                        "reason": "Clear recommendation: one or more must-have criteria are not evidenced in the resume.",
+                        "weighted_score": 0.0,
+                    },
                     "hr_report": {
                         "candidate_id": "cand-daniel",
                         "job_id": "job-101",
-                        "decision": "UNDECIDED",
+                        "decision": "REJECTED",
+                        "recommendation": "RECOMMENDED_REJECT",
+                        "recommendation_reason": "Clear recommendation: one or more must-have criteria are not evidenced in the resume.",
                         "final_score": 0.0,
                         "rubric_version": "v1",
-                        "criteria_scores": [
-                            {"criterion_name": "5+ years Python lead experience", "score": 1, "evidence_quote": "Not evidenced in resume"}
-                        ],
+                        "match_matrix": [{"criterion_id": "c1", "description": "5+ years Python lead experience", "type": "must", "status": "not_evidenced", "quotes": []}],
                     },
                 }
             },
@@ -317,14 +322,16 @@ class TestScreeningWorkerPhase4Integration:
             mock_boto.return_value = MagicMock()
             _run_screening("run-test-daniel", "tenant-test", "job-101", final_shortlisted_candidates_count=1)
 
-        # Verify the review recommendation does not silently change the final decision.
+        # Verify the clear recommendation does not silently write a final
+        # recruiter decision, and its rationale is retained for the UI.
         assert mock_apps_col.update_one.called
         app_call_args = mock_apps_col.update_one.call_args
         assert app_call_args[0][0] == {"_id": "app-002"}
         app_update_set = app_call_args[0][1]["$set"]
-        assert app_update_set["recommendation"] == "NEEDS_REVIEW"
-        assert app_update_set["review_status"] == "NEEDS_REVIEW"
+        assert app_update_set["recommendation"] == "RECOMMENDED_REJECT"
+        assert app_update_set["reconciliation"]["recommendation"] == "REJECT"
+        assert "must-have criteria" in app_update_set["recommendation_reason"]
         assert app_update_set["phase3_status"] == "COMPLETED"
         assert app_update_set["phase4_status"] == "COMPLETED"
         assert "hr_report" in app_update_set
-        assert app_update_set["hr_report"]["criteria_scores"][0]["evidence_quote"] == "Not evidenced in resume"
+        assert app_update_set["hr_report"]["match_matrix"][0]["status"] == "not_evidenced"

@@ -356,6 +356,8 @@ export const CandidatePipelinePage: React.FC = () => {
               <TableBody>
                 {visibleApplications.map((cand) => {
                   const ranking = rankings.get(cand.application_id);
+                  const assessmentReport = ranking?.hr_report || cand.hr_report;
+                  const recommendationReason = ranking?.recommendation_reason || cand.recommendation_reason || ranking?.reconciliation?.reason || cand.reconciliation?.reason;
                   const isConfirmable = cand.recommendation === "RECOMMENDED_SHORTLIST" || cand.recommendation === "RECOMMENDED_REJECT";
                   return (
                   <TableRow key={cand.application_id} className="hover:bg-slate-50/50">
@@ -404,10 +406,16 @@ export const CandidatePipelinePage: React.FC = () => {
                       </span>
                     </TableCell>
                     <TableCell className="text-xs text-slate-600 max-w-xs truncate">
-                      {ranking?.explanation?.evidence_gaps?.length ? (
+                      {assessmentReport?.strengths?.length ? (
+                        <span>{assessmentReport.strengths.slice(0, 2).join(" • ")}</span>
+                      ) : assessmentReport?.gaps?.length ? (
+                        <span>{assessmentReport.gaps.slice(0, 2).join(" • ")}</span>
+                      ) : ranking?.explanation?.evidence_gaps?.length ? (
                         <span>{ranking.explanation.evidence_gaps.slice(0, 2).join(" • ")}</span>
+                      ) : recommendationReason ? (
+                        <span title={recommendationReason}>{recommendationReason}</span>
                       ) : (
-                        <span className="text-slate-400 italic">No evidence extracted yet</span>
+                        <span className="text-slate-400 italic">Assessment evidence not available</span>
                       )}
                     </TableCell>
                     <TableCell className="text-right">

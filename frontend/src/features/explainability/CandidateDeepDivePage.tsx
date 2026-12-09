@@ -59,7 +59,7 @@ export const CandidateDeepDivePage: React.FC = () => {
   const ranking = screeningResults?.candidates?.find(
     (candidate) => candidate.application_id === candidateId || candidate.candidate_id === candidateId,
   );
-  const report = loadedReport || (application ? {
+  const report = loadedReport || application?.hr_report || ranking?.hr_report || (application ? {
     candidate_id: application.candidate_id || candidateId || "",
     application_id: application.application_id,
     candidate_name: application.candidate_name,
@@ -67,6 +67,9 @@ export const CandidateDeepDivePage: React.FC = () => {
     rerank_rank: ranking?.rerank_rank,
     rerank_score: ranking?.rerank_score,
     decision: application.decision,
+    recommendation: application.recommendation,
+    recommendation_reason: application.recommendation_reason,
+    reconciliation: application.reconciliation,
     match_matrix: [],
     criteria_evaluations: [],
     strengths: [],
@@ -124,10 +127,20 @@ export const CandidateDeepDivePage: React.FC = () => {
       criterion_id: m.criterion_id,
       title: m.description || m.criterion_id,
       type: m.type,
+      status: m.status,
       score: undefined,
       evidence_quote: (m.quotes && m.quotes[0]) || undefined,
       reasoning: m.status ? `Evaluation status: ${m.status}` : undefined,
     }));
+
+  const criterionStatus = (status?: string) => {
+    switch (status) {
+      case "met": return "Met";
+      case "partial": return "Partially supported";
+      case "not_evidenced": return "Insufficient evidence";
+      default: return "Not assessed";
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -259,7 +272,7 @@ export const CandidateDeepDivePage: React.FC = () => {
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
                   <div className="space-y-1">
                     <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                      Overall Evaluation
+                      Rubric assessment score
                     </span>
                     <div className="flex items-center gap-3">
                       {getDecisionBadge(report.decision)}
@@ -269,6 +282,12 @@ export const CandidateDeepDivePage: React.FC = () => {
                         </span>
                       )}
                     </div>
+                    {(report.recommendation_reason || report.reconciliation?.reason) && (
+                      <p className="text-xs text-slate-600 max-w-xl">
+                        <span className="font-semibold text-slate-700">Recommendation basis: </span>
+                        {report.recommendation_reason || report.reconciliation?.reason}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex items-baseline gap-2">
@@ -344,9 +363,9 @@ export const CandidateDeepDivePage: React.FC = () => {
                             </Badge>
                           </div>
                           <div className="text-right">
-                            <span className="text-sm font-bold font-mono text-slate-800">
-                              {evalItem.score != null ? String(evalItem.score) : "Not provided"}
-                            </span>
+                            <Badge variant={evalItem.status === "met" ? "success" : evalItem.status === "partial" ? "warning" : "secondary"}>
+                              {criterionStatus(evalItem.status)}
+                            </Badge>
                           </div>
                         </div>
                       </CardHeader>

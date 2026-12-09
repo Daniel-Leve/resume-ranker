@@ -148,6 +148,50 @@ def recruiter_claims():
 
 
 class TestPhase4ApiEndpoints:
+    def test_reconcile_stored_review_assessment_makes_clear_reject_without_provider_call(self, recruiter_claims):
+        """Recovery uses the review payload only; it must not invoke any AI client."""
+        rubric = {
+            "jd_id": "job-200", "version": "v1", "status": "APPROVED",
+            "criteria": [
+                {"id": "must-cloud", "description": "Production cloud engineering", "type": "must", "weight": 1.0, "how_to_verify": "Direct project evidence"},
+            ],
+        }
+        collections = {
+            "jobs": InMemoryCollection([{"_id": "job-200", "tenant_id": "tenant-100", "rubric": rubric}]),
+            "tenant_memberships": InMemoryCollection([{"user_sub": "recruiter-sub-100", "tenant_id": "tenant-100", "role": "ADMIN"}]),
+            "screening_runs": InMemoryCollection([{
+                "_id": "run-200", "job_id": "job-200", "tenant_id": "tenant-100", "phase4_status": "COMPLETED",
+                "candidates": [{"candidate_id": "cand-200", "application_id": "app-200", "rerank_rank": 4, "rerank_score": 0.37}],
+            }]),
+            "applications": InMemoryCollection([{
+                "_id": "app-200", "job_id": "job-200", "tenant_id": "tenant-100", "candidate_id": "cand-200", "candidate_name": "Synthetic Candidate",
+                "decision": "UNDECIDED", "phase4_status": "COMPLETED", "screening_run_id": "run-200", "current_resume_version": 1,
+                "recommendation_provenance": {"screening_run_id": "run-200", "rubric_version": "v1", "resume_version": 1},
+            }]),
+            "phase4_review_queue": InMemoryCollection([{
+                "_id": "review-200", "job_id": "job-200", "tenant_id": "tenant-100", "status": "NEEDS_REVIEW", "candidate_id": "cand-200", "resume_id": "cand-200",
+                "payload": {"application_id": "app-200", "evaluation": {"parse_quality": "good", "evaluations": [{"criterion_id": "must-cloud", "status": "not_evidenced", "evidence": [], "confidence": 0.95}], "verification_flags": []}},
+            }]),
+        }
+        mock_client = _mock_mongo(collections)
+        event = _event(
+            "POST", "/jobs/{job_id}/screening-runs/{screening_run_id}/reconcile",
+            body={"application_ids": ["app-200"]}, path_params={"job_id": "job-200", "screening_run_id": "run-200"}, claims=recruiter_claims,
+        )
+        with patch("api.handlers.application_handler._get_mongo", return_value=mock_client), \
+             patch("phase4.generators.generate_candidate_feedback") as feedback:
+            response = lambda_handler(event, None)
+
+        assert response["statusCode"] == 200
+        body = json.loads(response["body"])
+        assert body["reconciled"][0]["recommendation"] == "RECOMMENDED_REJECT"
+        app = collections["applications"].find_one({"_id": "app-200"})
+        assert app["recommendation"] == "RECOMMENDED_REJECT"
+        assert app["decision"] == "UNDECIDED"
+        assert app["reconciliation"]["recommendation"] == "REJECT"
+        assert collections["phase4_review_queue"].find_one({"_id": "review-200"})["status"] == "RECONCILED"
+        feedback.assert_called_once()
+
     def test_rubric_build_and_approve_flow(self, recruiter_claims):
         collections = {
             "tenants": InMemoryCollection([

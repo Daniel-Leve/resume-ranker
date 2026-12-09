@@ -15,6 +15,7 @@ import type {
   UserProfile,
   ScreeningRun,
   ScreeningStatus,
+  ReconciliationResult,
 } from "../../types";
 
 export interface ApiError extends Error {
@@ -246,6 +247,12 @@ export const recruiterApi = {
     method: "POST",
     body: JSON.stringify({ application_ids: applicationIds }),
   }, "recruiter"),
+  reconcileRecommendations: (jobId: string, screeningRunId: string, applicationIds: string[]) => apiFetch<ReconciliationResult>(
+    `/jobs/${jobId}/screening-runs/${screeningRunId}/reconcile`, {
+      method: "POST",
+      body: JSON.stringify({ application_ids: applicationIds }),
+    }, "recruiter",
+  ),
 
   getCandidateReport: (jobId: string, candidateId: string) => {
     return apiFetch<CandidateReport>(`/jobs/${jobId}/candidates/${candidateId}/report`, {}, "recruiter");

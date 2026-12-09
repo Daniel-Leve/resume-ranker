@@ -79,11 +79,14 @@ class ResumeEvaluation(BaseModel):
 
 class ReconciliationDecision(BaseModel):
     decision: Literal["AUTO", "HUMAN_REVIEW"]
+    recommendation: Literal["SHORTLIST", "REJECT", "NEEDS_REVIEW"] = "NEEDS_REVIEW"
     reason: str
     flag_notes: List[str] = Field(default_factory=list)
     weighted_score: float = 0.0
     must_haves_total: int = 0
     must_haves_met: int = 0
+    must_haves_partial: int = 0
+    must_haves_not_evidenced: int = 0
 
 
 # ── Output Generators (4e) ───────────────────────────────────────────────────
@@ -100,6 +103,15 @@ class HRReport(BaseModel):
     gaps: List[str]
     risks: List[str]
     interview_questions: List[str]
+    # These are derived from the approved rubric and reconciliation, not a
+    # recruiter decision.  They let the recruiter-facing API explain a
+    # recommendation without exposing raw evaluator internals to candidates.
+    final_score: Optional[float] = None
+    decision: Optional[str] = None
+    recommendation: Optional[str] = None
+    recommendation_reason: Optional[str] = None
+    reconciliation: Optional[Dict[str, Any]] = None
+    rubric_version: Optional[str] = None
     generated_at: str = Field(default_factory=_now_iso)
 
 
@@ -119,8 +131,9 @@ class ReviewQueueItem(BaseModel):
     candidate_id: str
     job_id: str
     tenant_id: Optional[str] = None
-    status: Literal["NEEDS_REVIEW", "PROMOTED", "CONFIRMED_REJECT", "RUBRIC_FIX"] = "NEEDS_REVIEW"
+    status: Literal["NEEDS_REVIEW", "PROMOTED", "CONFIRMED_REJECT", "RUBRIC_FIX", "RECONCILED"] = "NEEDS_REVIEW"
     flag_reasons: List[str]
+    reason: Optional[str] = None
     rerank_rank: Optional[int] = None
     weighted_score: float = 0.0
     payload: Dict[str, Any] = Field(default_factory=dict)

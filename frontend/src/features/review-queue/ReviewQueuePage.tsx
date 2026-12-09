@@ -12,7 +12,7 @@ import {
   MessageSquare,
   ShieldAlert,
 } from "lucide-react";
-import { recruiterApi } from "../../lib/api";
+import { getRecruiterTenantId, recruiterApi } from "../../lib/api";
 import { Button } from "../../components/ui/button";
 import { Badge } from "../../components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "../../components/ui/card";
@@ -22,7 +22,7 @@ import { Label } from "../../components/ui/label";
 import { LoadingSpinner } from "../../components/shared/LoadingSpinner";
 import { EmptyState } from "../../components/shared/EmptyState";
 import { useToast } from "../../components/ui/toast";
-import type { ReviewQueueItem } from "../../types";
+import type { ReconciliationResult, ReviewQueueItem } from "../../types";
 
 export const ReviewQueuePage: React.FC = () => {
   const { jobId } = useParams<{ jobId: string }>();
@@ -33,6 +33,9 @@ export const ReviewQueuePage: React.FC = () => {
   const [selectedCandidate, setSelectedCandidate] = useState<ReviewQueueItem | null>(null);
   const [actionType, setActionType] = useState<"promote" | "confirm_reject" | null>(null);
   const [reviewNotes, setReviewNotes] = useState("");
+  const [selectedApplicationIds, setSelectedApplicationIds] = useState<string[]>([]);
+  const [isReconcileDialogOpen, setIsReconcileDialogOpen] = useState(false);
+  const [reconciliationResult, setReconciliationResult] = useState<ReconciliationResult | null>(null);
 
   const {
     data: items = [],
@@ -45,6 +48,27 @@ export const ReviewQueuePage: React.FC = () => {
     queryFn: () => recruiterApi.getReviewQueue(jobId!),
     enabled: Boolean(jobId),
   });
+
+  const { data: screeningResults } = useQuery({
+    queryKey: ["screening-results", jobId],
+    queryFn: () => recruiterApi.getScreeningResults(jobId!),
+    enabled: Boolean(jobId),
+    retry: false,
+  });
+  const { data: profile } = useQuery({
+    queryKey: ["recruiter-profile"],
+    queryFn: recruiterApi.getProfile,
+    retry: false,
+  });
+  const { data: currentTenantId } = useQuery({
+    queryKey: ["current-recruiter-tenant"],
+    queryFn: getRecruiterTenantId,
+    retry: false,
+  });
+  const isAdmin = profile?.tenants.some((tenant) => tenant.tenant_id === currentTenantId && tenant.role === "ADMIN") ?? false;
+  const screeningRunId = screeningResults?.screening_run_id;
+  const eligibleItems = items.filter((item) => item.status === "NEEDS_REVIEW" && Boolean(item.application_id || item.payload?.application_id));
+  const eligibleApplicationIds = eligibleItems.map((item) => item.application_id || item.payload?.application_id!).filter(Boolean);
 
   const actionMutation = useMutation({
     mutationFn: ({
@@ -77,6 +101,35 @@ export const ReviewQueuePage: React.FC = () => {
     },
   });
 
+  const reconcileMutation = useMutation({
+    mutationFn: () => recruiterApi.reconcileRecommendations(jobId!, screeningRunId!, selectedApplicationIds),
+    onSuccess: (result) => {
+      setReconciliationResult(result);
+      setSelectedApplicationIds([]);
+      setIsReconcileDialogOpen(false);
+      queryClient.invalidateQueries({ queryKey: ["review-queue", jobId] });
+      queryClient.invalidateQueries({ queryKey: ["screening-results", jobId] });
+      queryClient.invalidateQueries({ queryKey: ["screening-status", jobId] });
+      queryClient.invalidateQueries({ queryKey: ["recruiter-applications", jobId] });
+      queryClient.invalidateQueries({ queryKey: ["candidate-report", jobId] });
+      const changed = result.reconciled.length;
+      const retained = result.unchanged.length;
+      const failed = result.failures.length;
+      toast({
+        title: changed ? "Recommendations re-evaluated" : "No recommendation changed",
+        description: `${changed} updated, ${retained} unchanged, ${failed} could not be re-evaluated.`,
+        variant: failed ? "destructive" : "default",
+      });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "Could not re-evaluate recommendations",
+        description: err.message || "The stored assessment could not be re-reconciled.",
+        variant: "destructive",
+      });
+    },
+  });
+
   const handleOpenAction = (item: ReviewQueueItem, action: "promote" | "confirm_reject") => {
     setSelectedCandidate(item);
     setActionType(action);
@@ -90,6 +143,12 @@ export const ReviewQueuePage: React.FC = () => {
       action: actionType,
       notes: reviewNotes.trim() || undefined,
     });
+  };
+
+  const toggleApplication = (applicationId: string, checked: boolean) => {
+    setSelectedApplicationIds((selected) => checked
+      ? [...new Set([...selected, applicationId])]
+      : selected.filter((id) => id !== applicationId));
   };
 
   return (
@@ -125,6 +184,28 @@ export const ReviewQueuePage: React.FC = () => {
         </Button>
       </div>
 
+      {reconciliationResult && (
+        <Card className="border-indigo-200 bg-indigo-50/40">
+          <CardHeader className="p-4 pb-2">
+            <CardTitle className="text-sm text-indigo-950">Latest re-evaluation results</CardTitle>
+            <CardDescription className="text-xs text-indigo-800">
+              Stored assessments were reused. No resume processing, retrieval, reranking, or AI evaluation was run.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="p-4 pt-2 space-y-2 text-xs text-slate-700">
+            {reconciliationResult.reconciled.map((entry) => (
+              <p key={`changed-${entry.application_id}`}><span className="font-semibold">{entry.recommendation === "RECOMMENDED_REJECT" ? "Recommended rejection" : "Recommended shortlist"}:</span> {entry.reason || "Recommendation updated."}</p>
+            ))}
+            {reconciliationResult.unchanged.map((entry) => (
+              <p key={`unchanged-${entry.application_id}`}><span className="font-semibold">Still requires review:</span> {entry.reason || entry.code}</p>
+            ))}
+            {reconciliationResult.failures.map((entry) => (
+              <p key={`failed-${entry.application_id}`}><span className="font-semibold">Not re-evaluated:</span> {entry.code || "The assessment is ineligible."}</p>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
       {isLoading ? (
         <div className="py-24 flex justify-center">
           <LoadingSpinner size="lg" text="Loading triage cases..." />
@@ -156,7 +237,43 @@ export const ReviewQueuePage: React.FC = () => {
         </Card>
       ) : (
         <div className="space-y-4">
-          {items.map((item) => (
+          {isAdmin && (
+            <Card className="border-indigo-200 bg-indigo-50/30">
+              <CardContent className="p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Re-evaluate recommendations</p>
+                  <p className="text-xs text-slate-600 mt-1">Reuses the selected candidates’ stored, verified assessments. It does not run Textract, Voyage, or Groq.</p>
+                  {!screeningRunId && <p className="text-xs text-amber-700 mt-1">The latest screening run is unavailable, so re-evaluation cannot be submitted yet.</p>}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <label className="flex items-center gap-2 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all eligible unresolved review items"
+                      checked={eligibleApplicationIds.length > 0 && eligibleApplicationIds.every((id) => selectedApplicationIds.includes(id))}
+                      onChange={(event) => setSelectedApplicationIds(event.target.checked ? eligibleApplicationIds : [])}
+                    />
+                    Select eligible ({eligibleApplicationIds.length})
+                  </label>
+                  <Button
+                    size="sm"
+                    disabled={!screeningRunId || selectedApplicationIds.length === 0 || reconcileMutation.isPending}
+                    onClick={() => setIsReconcileDialogOpen(true)}
+                    className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs"
+                  >
+                    <FileCheck2 className="h-3.5 w-3.5 mr-1" />
+                    {reconcileMutation.isPending ? "Re-evaluating…" : `Re-evaluate ${selectedApplicationIds.length || ""} recommendation${selectedApplicationIds.length === 1 ? "" : "s"}`}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+          {!isAdmin && profile && (
+            <p className="text-xs text-slate-500">Only an organization administrator can re-evaluate stored recommendations. Server authorization is enforced for this action.</p>
+          )}
+          {items.map((item) => {
+            const reviewReasons = [...(item.flag_reasons || []), ...(item.reason ? [item.reason] : [])];
+            return (
             <Card key={item.candidate_id} className="border-amber-200/80 bg-white shadow-sm hover:shadow-md transition-shadow">
               <CardHeader className="p-5 pb-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -172,6 +289,17 @@ export const ReviewQueuePage: React.FC = () => {
                     <p className="text-xs text-slate-400 font-mono mt-0.5">
                       Candidate ID: {item.candidate_id}
                     </p>
+                    {isAdmin && (item.application_id || item.payload?.application_id) && (
+                      <label className="mt-2 flex items-center gap-2 text-xs text-slate-600">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${item.candidate_name || item.candidate_id} for recommendation re-evaluation`}
+                          checked={selectedApplicationIds.includes(item.application_id || item.payload?.application_id || "")}
+                          onChange={(event) => toggleApplication(item.application_id || item.payload?.application_id || "", event.target.checked)}
+                        />
+                        Re-evaluate this stored assessment
+                      </label>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -185,14 +313,14 @@ export const ReviewQueuePage: React.FC = () => {
 
               <CardContent className="p-5 pt-0 space-y-3">
                 {/* Flag Reasons */}
-                {(item.flag_reasons || item.reason) && (
+                {reviewReasons.length > 0 && (
                   <div className="bg-amber-50/60 border border-amber-200/60 p-3 rounded-lg space-y-1">
                     <div className="text-[11px] font-bold text-amber-800 uppercase tracking-wider flex items-center gap-1.5">
                       <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
                       Trigger Reasons
                     </div>
                     <ul className="text-xs text-slate-700 space-y-1 pl-4 list-disc">
-                      {(item.flag_reasons || [item.reason]).filter((r): r is string => Boolean(r)).map((r, ridx) => (
+                      {reviewReasons.map((r, ridx) => (
                         <li key={ridx}>{r}</li>
                       ))}
                     </ul>
@@ -234,7 +362,8 @@ export const ReviewQueuePage: React.FC = () => {
                 </div>
               </CardFooter>
             </Card>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -299,6 +428,23 @@ export const ReviewQueuePage: React.FC = () => {
               }
             >
               {actionMutation.isPending ? "Recording..." : "Confirm & Save Decision"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={isReconcileDialogOpen} onOpenChange={setIsReconcileDialogOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Re-evaluate selected recommendations?</DialogTitle>
+            <DialogDescription>
+              This will apply the current reconciliation policy to {selectedApplicationIds.length} selected stored assessment{selectedApplicationIds.length === 1 ? "" : "s"}. It does not reprocess resumes or call AI providers, and confirmed recruiter decisions are preserved.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setIsReconcileDialogOpen(false)} disabled={reconcileMutation.isPending}>Cancel</Button>
+            <Button size="sm" onClick={() => reconcileMutation.mutate()} disabled={reconcileMutation.isPending} className="bg-indigo-600 hover:bg-indigo-500 text-white">
+              {reconcileMutation.isPending ? "Re-evaluating…" : "Re-evaluate recommendations"}
             </Button>
           </DialogFooter>
         </DialogContent>

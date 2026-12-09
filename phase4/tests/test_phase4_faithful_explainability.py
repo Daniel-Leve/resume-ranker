@@ -358,8 +358,10 @@ class TestDecisionReconciler:
         assert decision.decision == "HUMAN_REVIEW"
         assert any("possible_false_negative" in f for f in decision.flag_notes)
 
-    def test_high_similarity_weak_evidence_reconciliation(self, sample_rubric):
-        # Candidate was shortlisted by reranker, but missing a must-have!
+    def test_verified_missing_must_have_can_recommend_rejection_even_if_ranked(self, sample_rubric):
+        # Phase 3 shortlist capacity is not a hiring decision. A complete,
+        # reliable assessment with a must-have not evidenced can be a clear
+        # rejection recommendation.
         evaluation = ResumeEvaluation(
             parse_quality="good",
             evaluations=[
@@ -369,9 +371,38 @@ class TestDecisionReconciler:
             ]
         )
         decision = reconcile_decision("cand-short", is_shortlisted=True, evaluation=evaluation, rubric=sample_rubric, rerank_rank=2)
-        # Routes to HUMAN_REVIEW due to missing must-have, and attaches flag note
+        assert decision.decision == "AUTO"
+        assert decision.recommendation == "REJECT"
+        assert decision.must_haves_not_evidenced == 1
+
+    def test_partially_evidenced_must_have_requires_review(self, sample_rubric):
+        evaluation = ResumeEvaluation(
+            parse_quality="good",
+            evaluations=[
+                CriterionEvaluation(criterion_id="c1", status="met", evidence=[CriterionEvidence(quote="Python", section="Exp")]),
+                CriterionEvaluation(criterion_id="c2", status="partial", evidence=[CriterionEvidence(quote="Basic MongoDB", section="Exp")]),
+                CriterionEvaluation(criterion_id="c3", status="met", evidence=[CriterionEvidence(quote="AWS", section="Exp")]),
+            ],
+        )
+        decision = reconcile_decision("cand-ambiguous", is_shortlisted=True, evaluation=evaluation, rubric=sample_rubric, rerank_rank=2)
         assert decision.decision == "HUMAN_REVIEW"
-        assert any("high_similarity_weak_evidence" in f for f in decision.flag_notes)
+        assert decision.recommendation == "NEEDS_REVIEW"
+        assert any("ambiguous_mandatory_evidence" in f for f in decision.flag_notes)
+
+    def test_shortlist_target_larger_than_pool_does_not_block_rejection(self, sample_rubric):
+        evaluation = ResumeEvaluation(
+            parse_quality="good",
+            evaluations=[
+                CriterionEvaluation(criterion_id="c1", status="not_evidenced", evidence=[]),
+                CriterionEvaluation(criterion_id="c2", status="not_evidenced", evidence=[]),
+                CriterionEvaluation(criterion_id="c3", status="met", evidence=[CriterionEvidence(quote="AWS", section="Exp")]),
+            ],
+        )
+        # All four applicants can be in a requested top-five subset; the
+        # reliable rubric finding must still be allowed to recommend rejection.
+        decision = reconcile_decision("cand-four-of-four", is_shortlisted=True, evaluation=evaluation, rubric=sample_rubric, rerank_rank=4)
+        assert decision.decision == "AUTO"
+        assert decision.recommendation == "REJECT"
 
     def test_poor_parse_quality_routes_to_human_review(self, sample_rubric):
         evaluation = ResumeEvaluation(
@@ -559,5 +590,9 @@ class TestOrchestratorBatch:
         assert results["total_submitted"] == 2
         assert results["evaluated_count"] == 2
         assert results["auto_decisions"] == 2
-        assert results["hr_reports_generated"] == 1
+        # Recruiters receive the same evidence-grounded report for a clear
+        # rejection; candidate feedback remains withheld until confirmation.
+        assert results["hr_reports_generated"] == 2
         assert results["candidate_feedbacks_generated"] == 1
+        assert results["candidate_results"]["cand-02"]["decision"] == "REJECTED"
+        assert results["candidate_results"]["cand-02"]["hr_report"]["recommendation"] == "RECOMMENDED_REJECT"

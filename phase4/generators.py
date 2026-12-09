@@ -93,6 +93,22 @@ def generate_hr_report(
         interview_questions.append("How do you typically approach automated testing, debugging, and deployment in production?")
     interview_questions = interview_questions[:5]
 
+    recommendation = None
+    decision = None
+    recommendation_reason = None
+    reconciliation_data = None
+    final_score = None
+    if reconciliation:
+        reconciliation_data = reconciliation.model_dump()
+        recommendation_reason = reconciliation.reason
+        final_score = round(reconciliation.weighted_score * 100, 1)
+        if reconciliation.recommendation == "SHORTLIST":
+            recommendation, decision = "RECOMMENDED_SHORTLIST", "SHORTLISTED"
+        elif reconciliation.recommendation == "REJECT":
+            recommendation, decision = "RECOMMENDED_REJECT", "REJECTED"
+        else:
+            recommendation, decision = "NEEDS_REVIEW", "UNDECIDED"
+
     report = HRReport(
         candidate_id=candidate_id,
         application_id=application_id,
@@ -105,6 +121,12 @@ def generate_hr_report(
         gaps=gaps,
         risks=risks,
         interview_questions=interview_questions,
+        final_score=final_score,
+        decision=decision,
+        recommendation=recommendation,
+        recommendation_reason=recommendation_reason,
+        reconciliation=reconciliation_data,
+        rubric_version=rubric.version,
     )
 
     # Save to disk (best-effort local storage)

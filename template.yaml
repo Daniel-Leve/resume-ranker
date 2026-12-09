@@ -376,6 +376,14 @@ Resources:
             Method: POST
             Auth:
               Authorizer: CognitoAuthorizer
+        ReconcilePhase4Recommendations:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ResumeScreeningApi
+            Path: /jobs/{job_id}/screening-runs/{screening_run_id}/reconcile
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
         GetScreeningResults:
           Type: Api
           Properties:

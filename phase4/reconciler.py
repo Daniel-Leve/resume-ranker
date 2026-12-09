@@ -29,11 +29,20 @@ def reconcile_decision(
     """
     Reconcile the Phase 3 rerank decision with Phase 4 rubric results.
 
-    Rules:
-    - both agree -> AUTO
-    - rerank=reject but all must-haves met -> HUMAN_REVIEW ("possible false negative")
-    - rerank=shortlist but must-haves missing -> keep shortlisted with "high similarity, weak evidence" note
-    - parse_quality=poor, low confidence, or verification flags -> HUMAN_REVIEW
+    A Phase 3 shortlist is a retrieval/ranking subset, not a hiring decision.
+    The approved rubric determines the clear recommendation once the assessment
+    is complete and reliable:
+
+    - all verified must-haves met + in the Phase 3 subset -> shortlist;
+    - verified ``not_evidenced`` finding for a must-have -> reject, unless a
+      real assessment-quality exception exists;
+    - partially evidenced must-haves, incomplete assessment coverage, poor
+      parsing, low confidence, or unverified quotes -> human review;
+    - a strong rubric result outside the Phase 3 subset remains a possible
+      false-negative review case.
+
+    This deliberately does not use weighted-score cut-offs or shortlist
+    capacity as decision thresholds.
     """
     must_criteria = [c for c in rubric.criteria if c.type == "must"]
     nice_criteria = [c for c in rubric.criteria if c.type == "nice"]
@@ -50,6 +59,12 @@ def reconcile_decision(
         1 for c in must_criteria
         if eval_by_id.get(c.id) and eval_by_id[c.id].status == "partial"
     )
+    must_not_evidenced = sum(
+        1 for c in must_criteria
+        if eval_by_id.get(c.id) and eval_by_id[c.id].status == "not_evidenced"
+    )
+
+    missing_criterion_ids = [c.id for c in rubric.criteria if c.id not in eval_by_id]
 
     all_must_haves_met = (must_met == must_total and must_total > 0)
 
@@ -83,6 +98,16 @@ def reconcile_decision(
         requires_human_review = True
         reasons.append("Evidence quote failed verification against raw resume text.")
 
+    if missing_criterion_ids:
+        requires_human_review = True
+        flag_notes.append("incomplete_assessment: missing rubric criteria " + ", ".join(missing_criterion_ids))
+        reasons.append("Assessment is incomplete for one or more rubric criteria.")
+
+    if not must_criteria:
+        requires_human_review = True
+        flag_notes.append("missing_must_have_policy: approved rubric has no must-have criteria")
+        reasons.append("Approved rubric has no must-have criteria for an automatic recommendation.")
+
     # 2. Ranking vs Rubric Alignment Checks
     if not is_shortlisted and all_must_haves_met:
         # Candidate rejected by reranker but satisfies all must-haves!
@@ -90,28 +115,44 @@ def reconcile_decision(
         flag_notes.append("possible_false_negative: rejected by rerank but all must-have criteria are met")
         reasons.append("Possible false negative: rejected candidate satisfies all must-have criteria.")
 
-    elif is_shortlisted and not all_must_haves_met:
-        # Candidate shortlisted by reranker but missing some must-haves!
+    elif must_partial:
+        # Partial evidence is an ambiguous finding, not proof that a requirement
+        # is absent.  A recruiter should decide whether it is sufficient.
         requires_human_review = True
-        flag_notes.append("high_similarity_weak_evidence: candidate shortlisted but has missing/partial must-haves")
-        reasons.append("High search similarity, but candidate failed one or more must-have criteria.")
+        flag_notes.append("ambiguous_mandatory_evidence: one or more must-have criteria are partially evidenced")
+        reasons.append("One or more must-have criteria are only partially evidenced.")
 
     # 3. Final Decision Synthesis
     if requires_human_review:
         decision = "HUMAN_REVIEW"
+        recommendation = "NEEDS_REVIEW"
         reason = "; ".join(reasons) if reasons else "Flagged for manual review."
     else:
         decision = "AUTO"
-        if is_shortlisted:
-            reason = "Auto-approved: Shortlist confirmed by rubric evaluation."
+        if all_must_haves_met and is_shortlisted:
+            recommendation = "SHORTLIST"
+            reason = "Clear recommendation: verified rubric evidence supports all must-have criteria."
+        elif must_not_evidenced:
+            recommendation = "REJECT"
+            reason = "Clear recommendation: one or more must-have criteria are not evidenced in the resume."
         else:
-            reason = "Auto-approved: Rejection confirmed by rubric gaps."
+            # With at least one must-have and complete evaluation, the only
+            # remaining non-shortlist outcome is a valid not-evidenced gap.
+            # This branch remains defensive should future rubric statuses add
+            # new semantics without updating this reconciler.
+            recommendation = "NEEDS_REVIEW"
+            decision = "HUMAN_REVIEW"
+            flag_notes.append("unclassified_reconciliation_state")
+            reason = "Assessment outcome requires review because it cannot be classified safely."
 
     return ReconciliationDecision(
         decision=decision,
+        recommendation=recommendation,
         reason=reason,
         flag_notes=flag_notes,
         weighted_score=round(weighted_score, 3),
         must_haves_total=must_total,
         must_haves_met=must_met,
+        must_haves_partial=must_partial,
+        must_haves_not_evidenced=must_not_evidenced,
     )

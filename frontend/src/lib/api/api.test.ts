@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { apiFetch } from "./index";
+import { apiFetch, recruiterApi } from "./index";
 
 describe("API Client & Portal Authentication Header Injection", () => {
   const validToken = () => `header.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }))}.signature`;
@@ -61,5 +61,25 @@ describe("API Client & Portal Authentication Header Injection", () => {
     } as Response);
 
     await expect(apiFetch("/tenants/secret", {}, "recruiter")).rejects.toThrow("Access denied");
+  });
+
+  it("posts selected application IDs to the Phase 4 reconciliation endpoint", async () => {
+    const token = validToken();
+    localStorage.setItem("recruitai_recruiter_id_token", token);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        job_id: "job-1", screening_run_id: "run-1", reconciled: [], unchanged: [], failures: [],
+      }),
+    } as Response);
+
+    await recruiterApi.reconcileRecommendations("job-1", "run-1", ["app-1", "app-2"]);
+
+    const [url, options] = fetchSpy.mock.calls[0];
+    expect(url).toContain("/jobs/job-1/screening-runs/run-1/reconcile");
+    expect(options?.method).toBe("POST");
+    expect(options?.body).toBe(JSON.stringify({ application_ids: ["app-1", "app-2"] }));
+    expect((options?.headers as Record<string, string>)["Authorization"]).toBe(`Bearer ${token}`);
   });
 });

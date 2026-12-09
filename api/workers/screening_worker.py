@@ -115,6 +115,12 @@ def _persist_phase4_result(
         "screened_at": _now_iso(),
         "updated_at": _now_iso(),
     }
+    reconciliation = result.get("reconciliation") or {}
+    if reconciliation:
+        # Persist the deterministic reconciliation provenance so a recruiter
+        # can see why this is a clear recommendation or a review exception.
+        update["reconciliation"] = reconciliation
+        update["recommendation_reason"] = reconciliation.get("reason")
     # A recommendation is deliberately not an authoritative recruiter decision.
     if result.get("hr_report"):
         update["hr_report"] = result["hr_report"]
@@ -246,6 +252,8 @@ def _resume_phase4(
             )
             copy["recommendation"] = persisted["recommendation"]
             copy["assessment_status"] = "COMPLETED"
+            copy["reconciliation"] = result.get("reconciliation")
+            copy["recommendation_reason"] = (result.get("reconciliation") or {}).get("reason")
             if result.get("hr_report"):
                 copy["hr_report"] = result["hr_report"]
         updated_ranked.append(copy)
@@ -609,6 +617,8 @@ def _run_screening(
                         c["assessment_status"] = "COMPLETED"
                         c["composite_score"] = res.get("weighted_score")
                         c["final_score"] = res.get("weighted_score")
+                        c["reconciliation"] = res.get("reconciliation")
+                        c["recommendation_reason"] = (res.get("reconciliation") or {}).get("reason")
                         if "hr_report" in res:
                             c["hr_report"] = res["hr_report"]
                         if "feedback" in res:
@@ -643,6 +653,9 @@ def _run_screening(
                                 "resume_version": app_resume_versions.get(app_id),
                             },
                         }
+                        if res.get("reconciliation"):
+                            app_update["reconciliation"] = res["reconciliation"]
+                            app_update["recommendation_reason"] = res["reconciliation"].get("reason")
                         if decision_val == "UNDECIDED":
                             app_update["review_status"] = "NEEDS_REVIEW"
                         if "hr_report" in res:

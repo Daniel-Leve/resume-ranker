@@ -12,3 +12,4 @@ output/
 .aws-sam/
 .lambda-src/
 samconfig.toml
+.test-tmp/
