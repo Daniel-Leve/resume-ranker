@@ -1,496 +1,89 @@
 import React, { useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import {
-  ArrowLeft,
-  FileText,
-  Download,
-  CheckCircle2,
-  AlertTriangle,
-  HelpCircle,
-  TrendingUp,
-  ShieldAlert,
-  MessageSquare,
-  Sparkles,
-  ExternalLink,
-} from "lucide-react";
-import { recruiterApi } from "../../lib/api";
-import { Button } from "../../components/ui/button";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { AlertCircle, ArrowLeft, CheckCircle2, Copy, Download, ExternalLink, FileText, HelpCircle, MessageSquare, RefreshCw, ShieldAlert } from "lucide-react";
+import { recruiterApi, type ApiError } from "../../lib/api";
 import { Badge } from "../../components/ui/badge";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
+import { Button } from "../../components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
-import { LoadingSpinner } from "../../components/shared/LoadingSpinner";
 import { EmptyState } from "../../components/shared/EmptyState";
-import { useToast } from "../../components/ui/toast";
+import { LoadingSpinner } from "../../components/shared/LoadingSpinner";
+import { formatDate } from "../../lib/utils";
+import { candidateInitials, criterionStatusLabel, criteriaForReport, selectCandidateReport } from "./deepDiveData";
+
+const phaseLabel = (status?: string) => ({ COMPLETED: "Completed", QUEUED: "Queued", RUNNING: "Running", PAUSED_BUDGET: "Paused", AWAITING_RUBRIC_APPROVAL: "Awaiting rubric", FAILED: "Failed", NOT_STARTED: "Not started" } as Record<string, string>)[status || ""] || status || "Not started";
+const isMust = (type?: string) => type === "must" || type === "must_have";
+const recLabel = (recommendation?: string) => ({ RECOMMENDED_SHORTLIST: "Recommended shortlist", RECOMMENDED_REJECT: "Recommended rejection", NEEDS_REVIEW: "Needs review" } as Record<string, string>)[recommendation || ""] || "Not available";
+
+function recommendationBadge(recommendation?: string) {
+  if (recommendation === "RECOMMENDED_SHORTLIST") return <Badge variant="success">Recommended shortlist</Badge>;
+  if (recommendation === "RECOMMENDED_REJECT") return <Badge variant="secondary">Recommended rejection</Badge>;
+  if (recommendation === "NEEDS_REVIEW") return <Badge variant="warning">Needs review</Badge>;
+  return <Badge variant="secondary">Not available</Badge>;
+}
+function decisionBadge(decision?: string) {
+  if (decision === "SHORTLISTED") return <Badge variant="success">Shortlisted</Badge>;
+  if (decision === "REJECTED" || decision === "CONFIRMED_REJECT") return <Badge variant="danger">Rejected</Badge>;
+  return <Badge variant="secondary">Undecided</Badge>;
+}
+function criterionTone(status?: string) {
+  if (status === "met") return "border-emerald-200 bg-emerald-50 text-emerald-800";
+  if (status === "partial") return "border-amber-200 bg-amber-50 text-amber-800";
+  if (status === "not_evidenced") return "border-orange-200 bg-orange-50 text-orange-800";
+  return "border-slate-200 bg-slate-50 text-slate-600";
+}
 
 export const CandidateDeepDivePage: React.FC = () => {
-  const { jobId, candidateId } = useParams<{ jobId: string; candidateId: string }>();
+  const { jobId, candidateId: applicationId } = useParams<{ jobId: string; candidateId: string }>();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const { toast } = useToast();
-
   const [activeTab, setActiveTab] = useState("criteria");
+  const jobQuery = useQuery({ queryKey: ["job-detail", jobId], queryFn: () => recruiterApi.getJob(jobId!), enabled: Boolean(jobId), retry: false });
+  const applicationQuery = useQuery({ queryKey: ["recruiter-application", jobId, applicationId], queryFn: () => recruiterApi.getApplication(jobId!, applicationId!), enabled: Boolean(jobId && applicationId), retry: false });
+  const screeningQuery = useQuery({ queryKey: ["screening-results", jobId], queryFn: () => recruiterApi.getScreeningResults(jobId!), enabled: Boolean(jobId), retry: false });
+  const application = applicationQuery.data;
+  const job = jobQuery.data;
+  const ranking = screeningQuery.data?.candidates?.find((candidate) => candidate.application_id === applicationId);
+  const reportQuery = useQuery({ queryKey: ["candidate-report", jobId, applicationId], queryFn: () => recruiterApi.getCandidateReport(jobId!, applicationId!), enabled: Boolean(jobId && applicationId), retry: false });
+  const resumeQuery = useQuery({ queryKey: ["resume-url", jobId, applicationId], queryFn: () => recruiterApi.getResumeDownloadUrl(jobId!, applicationId!), enabled: Boolean(jobId && applicationId), retry: false });
+  const report = application ? selectCandidateReport(application, ranking, reportQuery.data) : undefined;
+  const criteria = criteriaForReport(report);
+  const semanticRank = ranking?.rerank_rank ?? report?.rerank_rank;
+  const semanticScore = ranking?.rerank_score ?? report?.rerank_score;
+  const recommendation = ranking?.recommendation || application?.recommendation || report?.recommendation;
+  const recommendationReason = ranking?.recommendation_reason || application?.recommendation_reason || report?.recommendation_reason || ranking?.reconciliation?.reason || application?.reconciliation?.reason || report?.reconciliation?.reason;
+  const reviewFlags = application?.reconciliation?.flag_notes || report?.reconciliation?.flag_notes || ranking?.reconciliation?.flag_notes || [];
+  const hasFinalDecision = Boolean(application?.decision && application.decision !== "UNDECIDED");
+  const resumeError = resumeQuery.error as ApiError | undefined;
+  const reportError = reportQuery.error as ApiError | undefined;
 
-  // Fetch HR Report
-  const {
-    data: loadedReport,
-    isLoading: isLoadingReport,
-  } = useQuery({
-    queryKey: ["candidate-report", jobId, candidateId],
-    queryFn: () => recruiterApi.getCandidateReport(jobId!, candidateId!),
-    enabled: Boolean(jobId && candidateId),
-  });
-
-  // The Phase 4 report is additive. A missing report must not hide the real
-  // application and Phase 2/3 provenance that recruiters are already allowed
-  // to inspect. candidateId is an application ID in the current route.
-  const { data: application, isLoading: isLoadingApplication } = useQuery({
-    queryKey: ["recruiter-application", jobId, candidateId],
-    queryFn: () => recruiterApi.getApplication(jobId!, candidateId!),
-    enabled: Boolean(jobId && candidateId),
-    retry: false,
-  });
-  const { data: screeningResults } = useQuery({
-    queryKey: ["screening-results", jobId],
-    queryFn: () => recruiterApi.getScreeningResults(jobId!),
-    enabled: Boolean(jobId),
-    retry: false,
-  });
-  const ranking = screeningResults?.candidates?.find(
-    (candidate) => candidate.application_id === candidateId || candidate.candidate_id === candidateId,
-  );
-  const report = loadedReport || application?.hr_report || ranking?.hr_report || (application ? {
-    candidate_id: application.candidate_id || candidateId || "",
-    application_id: application.application_id,
-    candidate_name: application.candidate_name,
-    job_id: jobId || "",
-    rerank_rank: ranking?.rerank_rank,
-    rerank_score: ranking?.rerank_score,
-    decision: application.decision,
-    recommendation: application.recommendation,
-    recommendation_reason: application.recommendation_reason,
-    reconciliation: application.reconciliation,
-    match_matrix: [],
-    criteria_evaluations: [],
-    strengths: [],
-    gaps: [],
-    risks: [],
-    interview_questions: [],
-  } : undefined);
-
-  // Fetch Presigned S3 PDF URL
-  const { data: resumeData, isLoading: isLoadingResume } = useQuery({
-    queryKey: ["resume-url", jobId, candidateId],
-    queryFn: () => recruiterApi.getResumeDownloadUrl(jobId!, candidateId!),
-    enabled: Boolean(jobId && candidateId),
-    retry: false,
-  });
-
-  // Action mutation for Promote/Reject
-  const actionMutation = useMutation({
-    mutationFn: ({ action, notes }: { action: "promote" | "confirm_reject"; notes?: string }) =>
-      recruiterApi.takeReviewAction(jobId!, candidateId!, action, notes),
-    onSuccess: (_, variables) => {
-      toast({
-        title: variables.action === "promote" ? "Candidate Promoted" : "Candidate Rejected",
-        description: "The evaluation decision was recorded.",
-        variant: "default",
-      });
-      queryClient.invalidateQueries({ queryKey: ["candidate-report", jobId, candidateId] });
-      queryClient.invalidateQueries({ queryKey: ["recruiter-applications", jobId] });
-    },
-    onError: (err: any) => {
-      toast({
-        title: "Action Failed",
-        description: err.message || "Failed to submit review action.",
-        variant: "destructive",
-      });
-    },
-  });
-
-  const getDecisionBadge = (decision?: string) => {
-    switch (decision) {
-      case "SHORTLISTED":
-        return <Badge variant="success">Shortlisted</Badge>;
-      case "NEEDS_REVIEW":
-        return <Badge variant="warning">Needs Review</Badge>;
-      case "REJECTED":
-        return <Badge variant="destructive">Rejected</Badge>;
-      default:
-        return <Badge variant="secondary">Undecided</Badge>;
-    }
+  const copyQuestion = async (question: string) => {
+    try { await navigator.clipboard.writeText(question); } catch { /* clipboard access is optional */ }
   };
+  if (applicationQuery.isLoading) return <div className="flex min-h-[55vh] items-center justify-center"><LoadingSpinner size="lg" text="Loading candidate assessment…" /></div>;
+  if (applicationQuery.isError || !application) return <EmptyState icon={AlertCircle} title="Candidate details unavailable" description="This application may no longer be available for the selected job." actionLabel="Back to screening" onAction={() => navigate(`/recruiter/jobs/${jobId}/candidates`)} />;
 
-  const criteriaList =
-    report?.criteria_evaluations ||
-    (report?.match_matrix || []).map((m) => ({
-      criterion_id: m.criterion_id,
-      title: m.description || m.criterion_id,
-      type: m.type,
-      status: m.status,
-      score: undefined,
-      evidence_quote: (m.quotes && m.quotes[0]) || undefined,
-      reasoning: m.status ? `Evaluation status: ${m.status}` : undefined,
-    }));
+  return <div className="space-y-5">
+    <header className="border-b border-slate-200 pb-5"><Button variant="ghost" size="sm" onClick={() => navigate(`/recruiter/jobs/${jobId}/candidates`)} className="-ml-2 text-slate-600"><ArrowLeft className="mr-1.5 h-4 w-4" />Back to screening results</Button><div className="mt-3 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"><div className="flex min-w-0 items-center gap-3"><span className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-indigo-100 text-base font-semibold text-indigo-700">{candidateInitials(application.candidate_name)}</span><div className="min-w-0"><h1 className="truncate text-2xl font-semibold tracking-tight text-slate-900">{application.candidate_name}</h1><p className="mt-1 text-sm text-slate-500">{application.job_title || job?.title || "Job title unavailable"}{application.created_at ? ` · Applied ${formatDate(application.created_at)}` : ""}</p></div></div><div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={!resumeQuery.data?.download_url} onClick={() => resumeQuery.data?.download_url && window.open(resumeQuery.data.download_url, "_blank", "noopener,noreferrer")}><Download className="mr-1.5 h-4 w-4" />Download resume</Button>{application.review_status === "NEEDS_REVIEW" && !hasFinalDecision && <Link to={`/recruiter/jobs/${jobId}/review-queue`} className="inline-flex h-9 items-center rounded-lg border border-amber-200 bg-amber-50 px-3 text-sm font-medium text-amber-800 hover:bg-amber-100">Open review queue</Link>}</div></div></header>
 
-  const criterionStatus = (status?: string) => {
-    switch (status) {
-      case "met": return "Met";
-      case "partial": return "Partially supported";
-      case "not_evidenced": return "Insufficient evidence";
-      default: return "Not assessed";
-    }
-  };
+    <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><Metric label="Semantic rank" value={semanticRank == null ? "Not ranked" : `#${semanticRank}`} detail="Latest screening run" /><Metric label="Semantic relevance" value={semanticScore == null ? "Not ranked" : semanticScore.toFixed(3)} detail="Reranker score" /><Metric label="Rubric assessment" value={report?.final_score == null ? "Not assessed" : `${report.final_score} / 100`} detail={report ? "Weighted evaluation" : phaseLabel(application.phase4_status)} /><Metric label="Final decision" value={application.decision && application.decision !== "UNDECIDED" ? application.decision === "CONFIRMED_REJECT" ? "Rejected" : application.decision : "Undecided"} detail={hasFinalDecision ? "Recruiter-confirmed" : "Awaiting recruiter confirmation"} /></section>
 
-  return (
-    <div className="space-y-6">
-      {/* Navigation & Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-200">
-        <div className="flex items-center gap-3">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => navigate(`/recruiter/jobs/${jobId}/candidates`)}
-            className="text-slate-600 hover:text-slate-900 -ml-2"
-          >
-            <ArrowLeft className="h-4 w-4 mr-1.5" />
-            Back to Pipeline
-          </Button>
-          <div className="h-4 w-px bg-slate-300" />
-          <div>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
-              Candidate Deep Dive: {report?.candidate_name || candidateId}
-            </h1>
-            <p className="text-xs text-slate-500 font-mono">ID: {candidateId}</p>
-          </div>
-        </div>
+    <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="flex items-start gap-2"><span className="mt-1 h-2.5 w-2.5 rounded-full bg-slate-500" /><div><p className="text-sm font-semibold text-slate-900">AI recommendation: {recLabel(recommendation)}</p><p className="mt-1 text-sm leading-6 text-slate-600">{recommendationReason || "No persisted recommendation reason is available."}</p>{hasFinalDecision && <p className="mt-2 text-xs font-medium text-slate-500">This recommendation is historical assessment information. The confirmed recruiter decision is shown separately above.</p>}</div></div>{recommendationBadge(recommendation)}</div>{reviewFlags.length > 0 && <div className="mt-3 border-t border-slate-100 pt-3"><p className="text-xs font-medium text-slate-600">Review flags</p><ul className="mt-2 space-y-1 text-xs text-slate-600">{reviewFlags.map((flag) => <li key={flag}>• {flag}</li>)}</ul></div>}</section>
 
-        {/* Action Controls */}
-        <div className="flex items-center gap-2">
-          {report?.decision === "NEEDS_REVIEW" && (
-            <>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={actionMutation.isPending}
-                onClick={() => {
-                  const notes = window.prompt("Reason for rejection:") || undefined;
-                  actionMutation.mutate({ action: "confirm_reject", notes });
-                }}
-                className="text-rose-600 hover:text-rose-700 hover:bg-rose-50 text-xs"
-              >
-                Confirm Reject
-              </Button>
-              <Button
-                size="sm"
-                disabled={actionMutation.isPending}
-                onClick={() => {
-                  const notes = window.prompt("Promotion justification:") || undefined;
-                  actionMutation.mutate({ action: "promote", notes });
-                }}
-                className="bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs shadow-sm"
-              >
-                Promote to Shortlist
-              </Button>
-            </>
-          )}
-
-          {resumeData?.download_url && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => window.open(resumeData.download_url, "_blank")}
-              className="text-xs text-slate-700"
-            >
-              <Download className="h-3.5 w-3.5 mr-1" />
-              Download Resume PDF
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {isLoadingReport || isLoadingApplication ? (
-        <div className="py-24 flex justify-center">
-          <LoadingSpinner size="lg" text="Analyzing candidate evidence and rubric scores..." />
-        </div>
-      ) : !report ? (
-        <EmptyState
-          title="Candidate details unavailable"
-          description="Could not locate this application in the selected job."
-          actionLabel="Back to Pipeline"
-          onAction={() => navigate(`/recruiter/jobs/${jobId}/candidates`)}
-        />
-      ) : (
-        /* Split-Screen Workspace */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left Pane: Resume Viewer (5 cols) */}
-          <div className="lg:col-span-5 bg-white rounded-xl border border-slate-200/80 shadow-sm overflow-hidden flex flex-col h-[780px]">
-            <div className="p-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                <FileText className="h-4 w-4 text-indigo-600" />
-                <span>Original Resume Document</span>
-              </div>
-              {resumeData?.download_url && (
-                <a
-                  href={resumeData.download_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 flex items-center gap-1"
-                >
-                  Popout
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
-            </div>
-
-            <div className="flex-1 bg-slate-100 flex items-center justify-center overflow-hidden">
-              {resumeData?.download_url ? (
-                <iframe
-                  src={resumeData.download_url}
-                  className="w-full h-full border-0"
-                  title="Candidate Resume"
-                />
-              ) : (
-                <div className="text-center p-8 space-y-3">
-                  <FileText className="h-12 w-12 text-slate-400 mx-auto" />
-                  <p className="text-sm font-semibold text-slate-700">
-                    PDF Document Preview
-                  </p>
-                  <p className="text-xs text-slate-500 max-w-xs mx-auto">
-                    Presigned URL is loading or direct download is available via the header button.
-                  </p>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Right Pane: Evidence-Grounded HR Assessment (7 cols) */}
-          <div className="lg:col-span-7 space-y-5">
-            {/* Summary Scorecard */}
-            <Card className="border-slate-200/80 shadow-sm">
-              <CardContent className="p-6">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
-                  <div className="space-y-1">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                      Rubric assessment score
-                    </span>
-                    <div className="flex items-center gap-3">
-                      {getDecisionBadge(report.decision)}
-                      {report.rerank_rank && (
-                        <span className="text-xs text-slate-500">
-                          Rank #{report.rerank_rank}
-                        </span>
-                      )}
-                    </div>
-                    {(report.recommendation_reason || report.reconciliation?.reason) && (
-                      <p className="text-xs text-slate-600 max-w-xl">
-                        <span className="font-semibold text-slate-700">Recommendation basis: </span>
-                        {report.recommendation_reason || report.reconciliation?.reason}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-4xl font-extrabold text-slate-900 font-mono">
-                      {report.final_score != null ? Math.round(report.final_score) : "—"}
-                    </span>
-                    <span className="text-xs text-slate-400 font-semibold">/ 100</span>
-                  </div>
-                </div>
-
-                <div className="pt-4 grid grid-cols-3 gap-4 text-center">
-                  <div className="p-2.5 rounded-lg bg-slate-50">
-                    <span className="text-[11px] text-slate-500 font-medium block">
-                      Criteria Assessed
-                    </span>
-                    <span className="text-lg font-bold text-slate-800">
-                      {criteriaList.length}
-                    </span>
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-emerald-50">
-                    <span className="text-[11px] text-emerald-700 font-medium block">
-                      Strengths
-                    </span>
-                    <span className="text-lg font-bold text-emerald-800">
-                      {report.strengths?.length || 0}
-                    </span>
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-amber-50">
-                    <span className="text-[11px] text-amber-700 font-medium block">
-                      Requirement Gaps
-                    </span>
-                    <span className="text-lg font-bold text-amber-800">
-                      {report.gaps?.length || 0}
-                    </span>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-
-            {/* Assessment Tabs */}
-            <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-              <TabsList className="grid grid-cols-4 w-full bg-slate-100 p-1 rounded-xl">
-                <TabsTrigger value="criteria" className="text-xs">
-                  Criteria Match ({criteriaList.length})
-                </TabsTrigger>
-                <TabsTrigger value="strengths" className="text-xs">
-                  Strengths ({report.strengths?.length || 0})
-                </TabsTrigger>
-                <TabsTrigger value="gaps" className="text-xs">
-                  Gaps & Risks ({report.gaps?.length || 0})
-                </TabsTrigger>
-                <TabsTrigger value="questions" className="text-xs">
-                  Questions ({report.interview_questions?.length || 0})
-                </TabsTrigger>
-              </TabsList>
-
-              {/* Tab: Criteria Breakdown */}
-              <TabsContent value="criteria" className="space-y-4 pt-4">
-                {criteriaList.length > 0 ? (
-                  criteriaList.map((evalItem, idx: number) => (
-                    <Card key={idx} className="border-slate-200/80 shadow-sm">
-                      <CardHeader className="p-4 pb-2">
-                        <div className="flex items-start justify-between gap-3">
-                          <div>
-                            <CardTitle className="text-sm font-bold text-slate-900">
-                              {evalItem.title || evalItem.criterion_id}
-                            </CardTitle>
-                            <Badge
-                              variant={evalItem.type === "must_have" || evalItem.type === "must" ? "destructive" : "secondary"}
-                              className="text-[10px] mt-1"
-                            >
-                              {evalItem.type === "must_have" || evalItem.type === "must" ? "Must-Have" : "Nice-to-Have"}
-                            </Badge>
-                          </div>
-                          <div className="text-right">
-                            <Badge variant={evalItem.status === "met" ? "success" : evalItem.status === "partial" ? "warning" : "secondary"}>
-                              {criterionStatus(evalItem.status)}
-                            </Badge>
-                          </div>
-                        </div>
-                      </CardHeader>
-                      <CardContent className="p-4 pt-2 space-y-2">
-                        {evalItem.evidence_quote ? (
-                          <div className="bg-slate-50 border-l-2 border-indigo-500 p-2.5 rounded-r-md text-xs text-slate-700 italic">
-                            "{evalItem.evidence_quote}"
-                          </div>
-                        ) : (
-                          <p className="text-xs text-slate-400 italic">
-                            No direct quote extracted for this criterion.
-                          </p>
-                        )}
-                        {evalItem.reasoning && (
-                          <p className="text-xs text-slate-600 leading-relaxed">
-                            {evalItem.reasoning}
-                          </p>
-                        )}
-                      </CardContent>
-                    </Card>
-                  ))
-                ) : (
-                  <EmptyState
-                    title={application?.phase4_status === "NOT_STARTED" ? "Assessment not started" : "No criteria evaluations recorded"}
-                    description={application?.phase4_status === "NOT_STARTED"
-                      ? "Semantic-ranking details remain available while rubric assessment has not started."
-                      : "No rubric assessment details are available for this application yet."}
-                  />
-                )}
-              </TabsContent>
-
-              {/* Tab: Strengths */}
-              <TabsContent value="strengths" className="space-y-3 pt-4">
-                {report.strengths && report.strengths.length > 0 ? (
-                  <Card className="border-emerald-200 bg-emerald-50/20">
-                    <CardContent className="p-5 space-y-3">
-                      {report.strengths.map((str, idx) => (
-                        <div key={idx} className="flex items-start gap-2.5 text-sm text-slate-800">
-                          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
-                          <span>{str}</span>
-                        </div>
-                      ))}
-                    </CardContent>
-                  </Card>
-                ) : (
-                  <EmptyState title="No strengths logged" description="No standout strengths identified." />
-                )}
-              </TabsContent>
-
-              {/* Tab: Gaps & Risks */}
-              <TabsContent value="gaps" className="space-y-4 pt-4">
-                {report.gaps && report.gaps.length > 0 && (
-                  <Card className="border-rose-200 bg-rose-50/20">
-                    <CardHeader className="p-4 pb-2">
-                      <CardTitle className="text-xs uppercase tracking-wider font-bold text-rose-800">
-                        Qualification Gaps
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent className="p-4 pt-0 space-y-2">
-                      {report.gaps.map((gap, idx) => (
-                        <div key={idx} className="flex items-start gap-2 text-sm text-slate-800">
-                          <span className="h-2 w-2 rounded-full bg-rose-500 shrink-0 mt-1.5" />
-                          <span>{gap}</span>
-                        </div>
-                      ))}
-                    </CardContent>
-                  </Card>
-                )}
-
-                {report.risks && report.risks.length > 0 && (
-                  <Card className="border-amber-200 bg-amber-50/20">
-                    <CardHeader className="p-4 pb-2">
-                      <CardTitle className="text-xs uppercase tracking-wider font-bold text-amber-800">
-                        Identified Risks & Red Flags
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent className="p-4 pt-0 space-y-2">
-                      {report.risks.map((risk, idx) => (
-                        <div key={idx} className="flex items-start gap-2 text-sm text-slate-800">
-                          <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-                          <span>{risk}</span>
-                        </div>
-                      ))}
-                    </CardContent>
-                  </Card>
-                )}
-              </TabsContent>
-
-              {/* Tab: Interview Questions */}
-              <TabsContent value="questions" className="space-y-3 pt-4">
-                {report.interview_questions && report.interview_questions.length > 0 ? (
-                  <Card className="border-indigo-100 bg-indigo-50/20">
-                    <CardHeader className="p-4 pb-2">
-                      <CardTitle className="text-xs uppercase tracking-wider font-bold text-indigo-900">
-                        AI-Generated Deep Dive Questions
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent className="p-4 pt-0 space-y-3">
-                      {report.interview_questions.map((q: any, idx: number) => {
-                        const questionText = typeof q === "string" ? q : q?.question || "";
-                        const purposeText = typeof q === "object" ? q?.purpose : undefined;
-                        return (
-                          <div key={idx} className="p-3 bg-white rounded-lg border border-indigo-100 text-xs text-slate-800 flex items-start gap-2.5">
-                            <MessageSquare className="h-4 w-4 text-indigo-600 shrink-0 mt-0.5" />
-                            <div>
-                              <p className="font-semibold">{questionText}</p>
-                              {purposeText && (
-                                <p className="text-[11px] text-slate-500 mt-1">
-                                  <strong>Target:</strong> {purposeText}
-                                </p>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </CardContent>
-                  </Card>
-                ) : (
-                  <EmptyState title="No interview questions" description="No questions generated yet." />
-                )}
-              </TabsContent>
-            </Tabs>
-          </div>
-        </div>
-      )}
-    </div>
-  );
+    <section className="grid gap-5 xl:grid-cols-[minmax(340px,0.8fr)_minmax(0,1.2fr)]"><aside className="flex min-h-[620px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] xl:sticky xl:top-4 xl:h-[calc(100vh-120px)]"><div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3"><div className="flex items-center gap-2"><FileText className="h-4 w-4 text-indigo-600" /><h2 className="text-sm font-semibold text-slate-900">Original resume</h2></div>{resumeQuery.data?.download_url && <a href={resumeQuery.data.download_url} target="_blank" rel="noreferrer" className="inline-flex items-center text-xs font-medium text-indigo-600 hover:text-indigo-700">Open full screen <ExternalLink className="ml-1 h-3.5 w-3.5" /></a>}</div><div className="min-h-0 flex-1 bg-slate-100">{resumeQuery.isLoading ? <div className="flex h-full items-center justify-center"><LoadingSpinner text="Loading secure resume…" /></div> : resumeQuery.data?.download_url ? <iframe src={resumeQuery.data.download_url} className="h-full w-full border-0" title={`${application.candidate_name} resume`} /> : <div className="flex h-full flex-col items-center justify-center p-8 text-center"><FileText className="h-10 w-10 text-slate-400" /><h3 className="mt-3 text-sm font-medium text-slate-800">Resume preview unavailable</h3><p className="mt-1 max-w-xs text-xs leading-5 text-slate-500">{resumeError?.status === 404 ? "No authorized resume is associated with this application." : "The secure link may have expired or could not be loaded."}</p><Button variant="outline" size="sm" className="mt-4" onClick={() => void resumeQuery.refetch()}><RefreshCw className="mr-1.5 h-3.5 w-3.5" />Refresh secure link</Button></div>}</div></aside>
+      <div className="min-w-0 xl:max-h-[calc(100vh-120px)] xl:overflow-y-auto xl:pr-1"><section className="rounded-xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><div className="grid gap-3 sm:grid-cols-3"><Count label="Criteria assessed" value={criteria.length} tone="slate" /><Count label="Strengths" value={report?.strengths?.length ?? 0} tone="emerald" /><Count label="Requirement gaps" value={report?.gaps?.length ?? 0} tone="amber" /></div></section>
+        {reportQuery.isError && !report && <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><span>{reportError?.status === 404 ? "No Phase 4 report is available yet. Screening and resume details remain available." : "The Phase 4 report could not be retrieved."}</span><Button variant="outline" size="sm" onClick={() => void reportQuery.refetch()}>Try again</Button></div>}
+        <Tabs value={activeTab} onValueChange={setActiveTab} className="mt-5"><TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 sm:grid-cols-4"><TabsTrigger value="criteria">Criteria ({criteria.length})</TabsTrigger><TabsTrigger value="strengths">Strengths ({report?.strengths?.length ?? 0})</TabsTrigger><TabsTrigger value="gaps">Gaps & risks ({(report?.gaps?.length ?? 0) + (report?.risks?.length ?? 0)})</TabsTrigger><TabsTrigger value="questions">Questions ({report?.interview_questions?.length ?? 0})</TabsTrigger></TabsList>
+          <TabsContent value="criteria" className="space-y-3 pt-1">{criteria.length ? criteria.map((criterion) => <article key={criterion.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><p className="text-xs font-medium text-slate-500">{criterion.id} · {isMust(criterion.type) ? "Must-have criterion" : "Preferred criterion"}</p><h3 className="mt-1 text-sm font-semibold text-slate-900">{criterion.requirement}</h3></div><div className="flex items-center gap-2"><Badge variant={isMust(criterion.type) ? "danger" : "info"}>{isMust(criterion.type) ? "Must-have" : "Preferred"}</Badge><span className={`rounded-md border px-2 py-1 text-xs font-medium ${criterionTone(criterion.status)}`}>{criterionStatusLabel(criterion.status)}</span></div></div>{criterion.quote ? <blockquote className="mt-4 border-l-2 border-indigo-400 bg-slate-50 px-3 py-2 text-sm italic leading-6 text-slate-700">“{criterion.quote}”</blockquote> : <p className="mt-4 text-sm text-slate-500">No direct supporting quotation is available for this criterion.</p>}{criterion.sections?.length ? <p className="mt-3 text-xs text-slate-500">Resume sections: {[...new Set(criterion.sections)].join(", ")}</p> : null}{criterion.explanation ? <p className="mt-3 text-sm leading-6 text-slate-600">{criterion.explanation}</p> : null}{criterion.weight != null ? <p className="mt-3 text-xs text-slate-500">Rubric weight: {Math.round(criterion.weight * 100)}%</p> : null}</article>) : <EmptyState icon={ShieldAlert} title={application.phase4_status === "NOT_STARTED" ? "Assessment not started" : "No criterion assessments available"} description={application.phase4_status === "NOT_STARTED" ? "Retrieval and ranking information remains available while rubric assessment has not started." : "No persisted rubric evaluation details are available for this application."} />}</TabsContent>
+          <TabsContent value="strengths" className="space-y-3 pt-1">{report?.strengths?.length ? report.strengths.map((strength) => <EvidenceItem key={strength} icon={<CheckCircle2 className="h-4 w-4 text-emerald-600" />} title={strength} tone="emerald" />) : <EmptyState icon={CheckCircle2} title="No strengths recorded" description="No persisted assessment strengths are available for this candidate." />}</TabsContent>
+          <TabsContent value="gaps" className="space-y-3 pt-1">{report?.gaps?.length || report?.risks?.length || reviewFlags.length ? <>{report?.gaps?.map((gap) => <EvidenceItem key={gap} icon={<AlertCircle className="h-4 w-4 text-orange-600" />} title={gap} tone="orange" detail="This identifies missing resume evidence, not proof that the candidate lacks the qualification." />)}{report?.risks?.map((risk) => <EvidenceItem key={risk} icon={<ShieldAlert className="h-4 w-4 text-amber-600" />} title={risk} tone="amber" />)}{reviewFlags.map((flag) => <EvidenceItem key={flag} icon={<HelpCircle className="h-4 w-4 text-slate-600" />} title={flag} tone="slate" detail="Persisted review flag." />)}</> : <EmptyState icon={AlertCircle} title="No gaps or risks recorded" description="No persisted requirement gaps, risks, or review flags are available." />}</TabsContent>
+          <TabsContent value="questions" className="space-y-3 pt-1">{report?.interview_questions?.length ? report.interview_questions.map((question, index) => <article key={`${question}-${index}`} className="flex gap-3 rounded-xl border border-indigo-100 bg-indigo-50/30 p-4"><MessageSquare className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" /><div className="min-w-0 flex-1"><p className="text-sm font-medium leading-6 text-slate-800">{question}</p></div><Button variant="ghost" size="icon" aria-label="Copy interview question" onClick={() => void copyQuestion(question)}><Copy className="h-4 w-4" /></Button></article>) : <EmptyState icon={HelpCircle} title="No interview questions available" description="No persisted interview questions are available for this assessment." />}</TabsContent>
+        </Tabs>
+        <details className="mt-5 rounded-xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><summary className="cursor-pointer text-sm font-semibold text-slate-900">Technical assessment details</summary><div className="mt-4 grid gap-3 text-sm text-slate-600 sm:grid-cols-2"><Detail label="Semantic reranker score" value={semanticScore == null ? "Unavailable" : String(semanticScore)} /><Detail label="Hybrid retrieval score" value={ranking?.phase2?.hybrid_score == null ? "Unavailable" : String(ranking.phase2.hybrid_score)} /><Detail label="Lexical rank" value={ranking?.phase2?.lexical_rank == null ? "Unavailable" : String(ranking.phase2.lexical_rank)} /><Detail label="Vector rank" value={ranking?.phase2?.vector_rank == null ? "Unavailable" : String(ranking.phase2.vector_rank)} /><Detail label="Rank change" value={ranking?.rank_change == null ? "Unavailable" : String(ranking.rank_change)} /><Detail label="Screening run" value={screeningQuery.data?.screening_run_id || "Unavailable"} /><Detail label="Rubric version" value={report?.rubric_version || "Unavailable"} /><Detail label="Resume version" value={application.current_resume_version == null ? "Unavailable" : String(application.current_resume_version)} /></div>{ranking?.phase2?.matched_chunks?.length ? <div className="mt-4 border-t border-slate-100 pt-4"><p className="text-xs font-medium text-slate-600">Matched chunks</p><ul className="mt-2 space-y-1 text-xs text-slate-500">{ranking.phase2.matched_chunks.map((chunk) => <li key={chunk.chunk_id}>{chunk.section ? `${chunk.section}: ` : ""}{chunk.excerpt || "Chunk reference available"}</li>)}</ul></div> : null}</details>
+      </div></section>
+  </div>;
 };
+
+function Metric({ label, value, detail }: { label: string; value: string; detail: string }) { return <article className="rounded-xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><p className="text-sm text-slate-500">{label}</p><p className="mt-2 text-2xl font-semibold tracking-tight text-slate-900">{value}</p><p className="mt-1 text-xs text-slate-500">{detail}</p></article>; }
+function Count({ label, value, tone }: { label: string; value: number; tone: "slate" | "emerald" | "amber" }) { const style = { slate: "bg-slate-50 text-slate-900", emerald: "bg-emerald-50 text-emerald-800", amber: "bg-amber-50 text-amber-800" }; return <div className={`rounded-lg p-3 text-center ${style[tone]}`}><p className="text-xs font-medium">{label}</p><p className="mt-1 text-xl font-semibold">{value}</p></div>; }
+function Detail({ label, value }: { label: string; value: string }) { return <div><p className="text-xs text-slate-500">{label}</p><p className="mt-1 break-words font-medium text-slate-800">{value}</p></div>; }
+function EvidenceItem({ icon, title, tone, detail }: { icon: React.ReactNode; title: string; tone: "emerald" | "orange" | "amber" | "slate"; detail?: string }) { const colors = { emerald: "border-emerald-200 bg-emerald-50/40", orange: "border-orange-200 bg-orange-50/40", amber: "border-amber-200 bg-amber-50/40", slate: "border-slate-200 bg-slate-50" }; return <article className={`flex gap-3 rounded-xl border p-4 ${colors[tone]}`}>{icon}<div><p className="text-sm font-medium leading-6 text-slate-800">{title}</p>{detail && <p className="mt-1 text-xs leading-5 text-slate-600">{detail}</p>}</div></article>; }

@@ -82,4 +82,21 @@ describe("API Client & Portal Authentication Header Injection", () => {
     expect(options?.body).toBe(JSON.stringify({ application_ids: ["app-1", "app-2"] }));
     expect((options?.headers as Record<string, string>)["Authorization"]).toBe(`Bearer ${token}`);
   });
+
+  it("archives an application through the existing protected operation", async () => {
+    const token = validToken();
+    localStorage.setItem("recruitai_recruiter_id_token", token);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ application_id: "app-1", status: "ARCHIVED", message: "Application successfully archived." }),
+    } as Response);
+
+    await recruiterApi.archiveApplication("job-1", "app-1");
+
+    const [url, options] = fetchSpy.mock.calls[0];
+    expect(url).toContain("/jobs/job-1/applications/app-1");
+    expect(options?.method).toBe("DELETE");
+    expect((options?.headers as Record<string, string>)["Authorization"]).toBe(`Bearer ${token}`);
+  });
 });

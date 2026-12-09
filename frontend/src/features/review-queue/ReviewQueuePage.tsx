@@ -1,454 +1,99 @@
-import React, { useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import {
-  ArrowLeft,
-  CheckCircle2,
-  XCircle,
-  AlertTriangle,
-  RefreshCw,
-  Eye,
-  FileCheck2,
-  MessageSquare,
-  ShieldAlert,
-} from "lucide-react";
-import { getRecruiterTenantId, recruiterApi } from "../../lib/api";
-import { Button } from "../../components/ui/button";
+import React, { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertCircle, ArrowRight, CheckCircle2, ClipboardCheck, Eye, FileWarning, RefreshCw, ShieldAlert, Wrench, XCircle } from "lucide-react";
+import { getRecruiterTenantId, recruiterApi, type ApiError } from "../../lib/api";
 import { Badge } from "../../components/ui/badge";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "../../components/ui/card";
+import { Button } from "../../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../components/ui/dialog";
 import { Textarea } from "../../components/ui/textarea";
-import { Label } from "../../components/ui/label";
-import { LoadingSpinner } from "../../components/shared/LoadingSpinner";
 import { EmptyState } from "../../components/shared/EmptyState";
+import { LoadingSpinner } from "../../components/shared/LoadingSpinner";
 import { useToast } from "../../components/ui/toast";
 import type { ReconciliationResult, ReviewQueueItem } from "../../types";
+import { applicationIdForReview, candidateNameForReview, initials, reviewFlagLabel } from "./reviewQueueData";
+
+type ReviewAction = "promote" | "confirm_reject" | "fix_rubric";
+const actionCopy: Record<ReviewAction, { title: string; button: string; description: string }> = {
+  promote: { title: "Confirm shortlist", button: "Confirm shortlist", description: "This records a final shortlist decision for this review item." },
+  confirm_reject: { title: "Confirm rejection", button: "Confirm rejection", description: "This records a final rejection decision and may publish existing candidate-safe feedback." },
+  fix_rubric: { title: "Mark for rubric review", button: "Mark for rubric review", description: "This resolves the review item as a rubric follow-up. It does not make a candidate decision or change rubric criteria." },
+};
+const recLabel = (recommendation?: string) => ({ RECOMMENDED_SHORTLIST: "Recommended shortlist", RECOMMENDED_REJECT: "Recommended rejection", NEEDS_REVIEW: "Needs review" } as Record<string, string>)[recommendation || ""] || "Needs review";
+const decisionLabel = (decision?: string) => decision === "SHORTLISTED" ? "Shortlisted" : decision === "REJECTED" || decision === "CONFIRMED_REJECT" ? "Rejected" : "Undecided";
 
 export const ReviewQueuePage: React.FC = () => {
   const { jobId } = useParams<{ jobId: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { toast } = useToast();
-
-  const [selectedCandidate, setSelectedCandidate] = useState<ReviewQueueItem | null>(null);
-  const [actionType, setActionType] = useState<"promote" | "confirm_reject" | null>(null);
-  const [reviewNotes, setReviewNotes] = useState("");
+  const [selectedCandidateId, setSelectedCandidateId] = useState<string | undefined>();
+  const [search, setSearch] = useState("");
   const [selectedApplicationIds, setSelectedApplicationIds] = useState<string[]>([]);
-  const [isReconcileDialogOpen, setIsReconcileDialogOpen] = useState(false);
+  const [action, setAction] = useState<ReviewAction | null>(null);
+  const [notes, setNotes] = useState("");
+  const [reconcileOpen, setReconcileOpen] = useState(false);
   const [reconciliationResult, setReconciliationResult] = useState<ReconciliationResult | null>(null);
+  const queueQuery = useQuery({ queryKey: ["review-queue", jobId], queryFn: () => recruiterApi.getReviewQueue(jobId!), enabled: Boolean(jobId), retry: false });
+  const screeningQuery = useQuery({ queryKey: ["screening-results", jobId], queryFn: () => recruiterApi.getScreeningResults(jobId!), enabled: Boolean(jobId), retry: false });
+  const profileQuery = useQuery({ queryKey: ["recruiter-profile"], queryFn: recruiterApi.getProfile, retry: false });
+  const tenantQuery = useQuery({ queryKey: ["current-recruiter-tenant"], queryFn: getRecruiterTenantId, retry: false });
+  const items = queueQuery.data ?? [];
+  const unresolvedItems = items.filter((item) => item.status === "NEEDS_REVIEW");
+  const filteredItems = useMemo(() => unresolvedItems.filter((item) => {
+    const value = `${candidateNameForReview(item, screeningQuery.data)} ${item.reason || ""} ${(item.flag_reasons || []).join(" ")}`.toLowerCase();
+    return value.includes(search.trim().toLowerCase());
+  }), [search, screeningQuery.data, unresolvedItems]);
+  const selectedItem = unresolvedItems.find((item) => item.candidate_id === selectedCandidateId) || filteredItems[0];
+  const selectedApplicationId = selectedItem ? applicationIdForReview(selectedItem, screeningQuery.data) : undefined;
+  const selectedAppQuery = useQuery({ queryKey: ["recruiter-application", jobId, selectedApplicationId], queryFn: () => recruiterApi.getApplication(jobId!, selectedApplicationId!), enabled: Boolean(jobId && selectedApplicationId), retry: false });
+  const selectedReportQuery = useQuery({ queryKey: ["candidate-report", jobId, selectedApplicationId], queryFn: () => recruiterApi.getCandidateReport(jobId!, selectedApplicationId!), enabled: Boolean(jobId && selectedApplicationId), retry: false });
+  const isAdmin = profileQuery.data?.tenants.some((tenant) => tenant.tenant_id === tenantQuery.data && tenant.role === "ADMIN") ?? false;
+  const selectedApp = selectedAppQuery.data;
+  const ranking = screeningQuery.data?.candidates?.find((candidate) => candidate.application_id === selectedApplicationId || candidate.candidate_id === selectedItem?.candidate_id);
+  const report = selectedApp?.hr_report || ranking?.hr_report || selectedReportQuery.data;
+  const recommendation = selectedApp?.recommendation || ranking?.recommendation || report?.recommendation;
+  const recommendationReason = selectedItem?.reason || selectedApp?.recommendation_reason || ranking?.recommendation_reason || report?.recommendation_reason || selectedApp?.reconciliation?.reason || ranking?.reconciliation?.reason || report?.reconciliation?.reason;
+  const resolutionFlags = [...(selectedItem?.flag_reasons || []), ...(selectedApp?.reconciliation?.flag_notes || []), ...(ranking?.reconciliation?.flag_notes || [])];
+  const hasFinalDecision = Boolean(selectedApp?.decision && selectedApp.decision !== "UNDECIDED");
+  const eligibleIds = unresolvedItems.map((item) => applicationIdForReview(item, screeningQuery.data)).filter((value): value is string => Boolean(value));
+  const assessedCount = screeningQuery.data?.candidates?.filter((candidate) => candidate.assessment_status === "COMPLETED" || candidate.hr_report?.final_score != null).length;
 
-  const {
-    data: items = [],
-    isLoading,
-    isError,
-    refetch,
-    isFetching,
-  } = useQuery({
-    queryKey: ["review-queue", jobId],
-    queryFn: () => recruiterApi.getReviewQueue(jobId!),
-    enabled: Boolean(jobId),
-  });
+  useEffect(() => { if (!selectedCandidateId && filteredItems[0]) setSelectedCandidateId(filteredItems[0].candidate_id); }, [filteredItems, selectedCandidateId]);
+  useEffect(() => { if (selectedCandidateId && !unresolvedItems.some((item) => item.candidate_id === selectedCandidateId)) setSelectedCandidateId(unresolvedItems[0]?.candidate_id); }, [selectedCandidateId, unresolvedItems]);
 
-  const { data: screeningResults } = useQuery({
-    queryKey: ["screening-results", jobId],
-    queryFn: () => recruiterApi.getScreeningResults(jobId!),
-    enabled: Boolean(jobId),
-    retry: false,
-  });
-  const { data: profile } = useQuery({
-    queryKey: ["recruiter-profile"],
-    queryFn: recruiterApi.getProfile,
-    retry: false,
-  });
-  const { data: currentTenantId } = useQuery({
-    queryKey: ["current-recruiter-tenant"],
-    queryFn: getRecruiterTenantId,
-    retry: false,
-  });
-  const isAdmin = profile?.tenants.some((tenant) => tenant.tenant_id === currentTenantId && tenant.role === "ADMIN") ?? false;
-  const screeningRunId = screeningResults?.screening_run_id;
-  const eligibleItems = items.filter((item) => item.status === "NEEDS_REVIEW" && Boolean(item.application_id || item.payload?.application_id));
-  const eligibleApplicationIds = eligibleItems.map((item) => item.application_id || item.payload?.application_id!).filter(Boolean);
+  const invalidate = () => { queryClient.invalidateQueries({ queryKey: ["review-queue", jobId] }); queryClient.invalidateQueries({ queryKey: ["screening-results", jobId] }); queryClient.invalidateQueries({ queryKey: ["screening-status", jobId] }); queryClient.invalidateQueries({ queryKey: ["recruiter-applications", jobId] }); queryClient.invalidateQueries({ queryKey: ["recruiter-application", jobId, selectedApplicationId] }); queryClient.invalidateQueries({ queryKey: ["candidate-report", jobId, selectedApplicationId] }); queryClient.invalidateQueries({ queryKey: ["job-detail", jobId] }); };
+  const actionMutation = useMutation({ mutationFn: () => recruiterApi.takeReviewAction(jobId!, selectedItem!.candidate_id, action!, notes.trim() || undefined), onSuccess: () => { toast({ title: action === "promote" ? "Shortlist decision confirmed" : action === "confirm_reject" ? "Rejection confirmed" : "Marked for rubric review", description: action === "fix_rubric" ? "No candidate decision was recorded." : "The review resolution has been recorded.", variant: "success" }); setAction(null); setNotes(""); invalidate(); }, onError: (error: Error) => toast({ title: "Unable to resolve review", description: error.message || "The review action could not be recorded.", variant: "destructive" }) });
+  const reconcileMutation = useMutation({ mutationFn: () => recruiterApi.reconcileRecommendations(jobId!, screeningQuery.data!.screening_run_id, selectedApplicationIds), onSuccess: (result) => { setReconciliationResult(result); setSelectedApplicationIds([]); setReconcileOpen(false); invalidate(); toast({ title: result.reconciled.length ? "Recommendations re-evaluated" : "No recommendation changed", description: `${result.reconciled.length} updated, ${result.unchanged.length} unchanged, ${result.failures.length} not re-evaluated.`, variant: result.failures.length ? "destructive" : "success" }); }, onError: (error: Error) => toast({ title: "Unable to re-evaluate recommendations", description: error.message || "Stored assessments were not changed.", variant: "destructive" }) });
+  const refresh = () => { void queueQuery.refetch(); void screeningQuery.refetch(); };
+  const toggleReconcile = (id: string, checked: boolean) => setSelectedApplicationIds((current) => checked ? [...new Set([...current, id])] : current.filter((value) => value !== id));
+  const screeningMissing = screeningQuery.isError && (screeningQuery.error as ApiError | undefined)?.status === 404;
 
-  const actionMutation = useMutation({
-    mutationFn: ({
-      candidateId,
-      action,
-      notes,
-    }: {
-      candidateId: string;
-      action: "promote" | "confirm_reject";
-      notes?: string;
-    }) => recruiterApi.takeReviewAction(jobId!, candidateId, action, notes),
-    onSuccess: (_, variables) => {
-      toast({
-        title: variables.action === "promote" ? "Candidate Promoted" : "Candidate Rejected",
-        description: "The triage action has been permanently recorded.",
-        variant: "default",
-      });
-      setSelectedCandidate(null);
-      setActionType(null);
-      setReviewNotes("");
-      queryClient.invalidateQueries({ queryKey: ["review-queue", jobId] });
-      queryClient.invalidateQueries({ queryKey: ["recruiter-applications", jobId] });
-    },
-    onError: (err: any) => {
-      toast({
-        title: "Triage Action Failed",
-        description: err.message || "Failed to submit review resolution.",
-        variant: "destructive",
-      });
-    },
-  });
-
-  const reconcileMutation = useMutation({
-    mutationFn: () => recruiterApi.reconcileRecommendations(jobId!, screeningRunId!, selectedApplicationIds),
-    onSuccess: (result) => {
-      setReconciliationResult(result);
-      setSelectedApplicationIds([]);
-      setIsReconcileDialogOpen(false);
-      queryClient.invalidateQueries({ queryKey: ["review-queue", jobId] });
-      queryClient.invalidateQueries({ queryKey: ["screening-results", jobId] });
-      queryClient.invalidateQueries({ queryKey: ["screening-status", jobId] });
-      queryClient.invalidateQueries({ queryKey: ["recruiter-applications", jobId] });
-      queryClient.invalidateQueries({ queryKey: ["candidate-report", jobId] });
-      const changed = result.reconciled.length;
-      const retained = result.unchanged.length;
-      const failed = result.failures.length;
-      toast({
-        title: changed ? "Recommendations re-evaluated" : "No recommendation changed",
-        description: `${changed} updated, ${retained} unchanged, ${failed} could not be re-evaluated.`,
-        variant: failed ? "destructive" : "default",
-      });
-    },
-    onError: (err: any) => {
-      toast({
-        title: "Could not re-evaluate recommendations",
-        description: err.message || "The stored assessment could not be re-reconciled.",
-        variant: "destructive",
-      });
-    },
-  });
-
-  const handleOpenAction = (item: ReviewQueueItem, action: "promote" | "confirm_reject") => {
-    setSelectedCandidate(item);
-    setActionType(action);
-    setReviewNotes("");
-  };
-
-  const handleConfirmAction = () => {
-    if (!selectedCandidate || !actionType) return;
-    actionMutation.mutate({
-      candidateId: selectedCandidate.candidate_id,
-      action: actionType,
-      notes: reviewNotes.trim() || undefined,
-    });
-  };
-
-  const toggleApplication = (applicationId: string, checked: boolean) => {
-    setSelectedApplicationIds((selected) => checked
-      ? [...new Set([...selected, applicationId])]
-      : selected.filter((id) => id !== applicationId));
-  };
-
-  return (
-    <div className="max-w-4xl mx-auto space-y-6 py-4">
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={() => navigate(`/recruiter/jobs/${jobId}/candidates`)}
-        className="text-slate-600 hover:text-slate-900 -ml-2"
-      >
-        <ArrowLeft className="h-4 w-4 mr-1.5" />
-        Back to Candidate Pipeline
-      </Button>
-
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-200">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-            Human Review Queue
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Reconcile borderline candidates and flagged criteria evaluations requiring human oversight.
-          </p>
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => refetch()}
-          disabled={isFetching}
-          className="text-slate-600 self-start sm:self-auto"
-        >
-          <RefreshCw className={`h-4 w-4 mr-1.5 ${isFetching ? "animate-spin" : ""}`} />
-          Refresh Queue
-        </Button>
-      </div>
-
-      {reconciliationResult && (
-        <Card className="border-indigo-200 bg-indigo-50/40">
-          <CardHeader className="p-4 pb-2">
-            <CardTitle className="text-sm text-indigo-950">Latest re-evaluation results</CardTitle>
-            <CardDescription className="text-xs text-indigo-800">
-              Stored assessments were reused. No resume processing, retrieval, reranking, or AI evaluation was run.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="p-4 pt-2 space-y-2 text-xs text-slate-700">
-            {reconciliationResult.reconciled.map((entry) => (
-              <p key={`changed-${entry.application_id}`}><span className="font-semibold">{entry.recommendation === "RECOMMENDED_REJECT" ? "Recommended rejection" : "Recommended shortlist"}:</span> {entry.reason || "Recommendation updated."}</p>
-            ))}
-            {reconciliationResult.unchanged.map((entry) => (
-              <p key={`unchanged-${entry.application_id}`}><span className="font-semibold">Still requires review:</span> {entry.reason || entry.code}</p>
-            ))}
-            {reconciliationResult.failures.map((entry) => (
-              <p key={`failed-${entry.application_id}`}><span className="font-semibold">Not re-evaluated:</span> {entry.code || "The assessment is ineligible."}</p>
-            ))}
-          </CardContent>
-        </Card>
-      )}
-
-      {isLoading ? (
-        <div className="py-24 flex justify-center">
-          <LoadingSpinner size="lg" text="Loading triage cases..." />
-        </div>
-      ) : isError ? (
-        <EmptyState
-          title="Could not load review queue"
-          description="Failed to fetch cases from API endpoint."
-          actionLabel="Try Again"
-          onAction={() => refetch()}
-        />
-      ) : items.length === 0 ? (
-        <Card className="border-emerald-200 bg-emerald-50/20 py-12 text-center">
-          <CardContent className="space-y-3">
-            <CheckCircle2 className="h-12 w-12 text-emerald-600 mx-auto" />
-            <h3 className="text-xl font-bold text-slate-900">Review Queue is Clear!</h3>
-            <p className="text-sm text-slate-600 max-w-md mx-auto">
-              All borderline cases for this requisition have been resolved.
-            </p>
-            <div className="pt-2">
-              <Button
-                onClick={() => navigate(`/recruiter/jobs/${jobId}/candidates`)}
-                className="bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs"
-              >
-                Back to Pipeline
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      ) : (
-        <div className="space-y-4">
-          {isAdmin && (
-            <Card className="border-indigo-200 bg-indigo-50/30">
-              <CardContent className="p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <p className="text-sm font-semibold text-slate-900">Re-evaluate recommendations</p>
-                  <p className="text-xs text-slate-600 mt-1">Reuses the selected candidates’ stored, verified assessments. It does not run Textract, Voyage, or Groq.</p>
-                  {!screeningRunId && <p className="text-xs text-amber-700 mt-1">The latest screening run is unavailable, so re-evaluation cannot be submitted yet.</p>}
-                </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <label className="flex items-center gap-2 text-xs text-slate-700">
-                    <input
-                      type="checkbox"
-                      aria-label="Select all eligible unresolved review items"
-                      checked={eligibleApplicationIds.length > 0 && eligibleApplicationIds.every((id) => selectedApplicationIds.includes(id))}
-                      onChange={(event) => setSelectedApplicationIds(event.target.checked ? eligibleApplicationIds : [])}
-                    />
-                    Select eligible ({eligibleApplicationIds.length})
-                  </label>
-                  <Button
-                    size="sm"
-                    disabled={!screeningRunId || selectedApplicationIds.length === 0 || reconcileMutation.isPending}
-                    onClick={() => setIsReconcileDialogOpen(true)}
-                    className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs"
-                  >
-                    <FileCheck2 className="h-3.5 w-3.5 mr-1" />
-                    {reconcileMutation.isPending ? "Re-evaluating…" : `Re-evaluate ${selectedApplicationIds.length || ""} recommendation${selectedApplicationIds.length === 1 ? "" : "s"}`}
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          )}
-          {!isAdmin && profile && (
-            <p className="text-xs text-slate-500">Only an organization administrator can re-evaluate stored recommendations. Server authorization is enforced for this action.</p>
-          )}
-          {items.map((item) => {
-            const reviewReasons = [...(item.flag_reasons || []), ...(item.reason ? [item.reason] : [])];
-            return (
-            <Card key={item.candidate_id} className="border-amber-200/80 bg-white shadow-sm hover:shadow-md transition-shadow">
-              <CardHeader className="p-5 pb-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <CardTitle className="text-base font-bold text-slate-900">
-                        {item.candidate_name || item.candidate_id}
-                      </CardTitle>
-                      <Badge variant="warning" className="text-[10px]">
-                        Requires Decision
-                      </Badge>
-                    </div>
-                    <p className="text-xs text-slate-400 font-mono mt-0.5">
-                      Candidate ID: {item.candidate_id}
-                    </p>
-                    {isAdmin && (item.application_id || item.payload?.application_id) && (
-                      <label className="mt-2 flex items-center gap-2 text-xs text-slate-600">
-                        <input
-                          type="checkbox"
-                          aria-label={`Select ${item.candidate_name || item.candidate_id} for recommendation re-evaluation`}
-                          checked={selectedApplicationIds.includes(item.application_id || item.payload?.application_id || "")}
-                          onChange={(event) => toggleApplication(item.application_id || item.payload?.application_id || "", event.target.checked)}
-                        />
-                        Re-evaluate this stored assessment
-                      </label>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-slate-500">Screening Score:</span>
-                    <span className="text-lg font-bold font-mono text-slate-900">
-                      {item.score != null ? Math.round(item.score) : "—"}
-                    </span>
-                  </div>
-                </div>
-              </CardHeader>
-
-              <CardContent className="p-5 pt-0 space-y-3">
-                {/* Flag Reasons */}
-                {reviewReasons.length > 0 && (
-                  <div className="bg-amber-50/60 border border-amber-200/60 p-3 rounded-lg space-y-1">
-                    <div className="text-[11px] font-bold text-amber-800 uppercase tracking-wider flex items-center gap-1.5">
-                      <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                      Trigger Reasons
-                    </div>
-                    <ul className="text-xs text-slate-700 space-y-1 pl-4 list-disc">
-                      {reviewReasons.map((r, ridx) => (
-                        <li key={ridx}>{r}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </CardContent>
-
-              <CardFooter className="p-4 bg-slate-50/60 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    navigate(`/recruiter/jobs/${jobId}/candidates/${item.candidate_id}`)
-                  }
-                  className="text-xs text-slate-700"
-                >
-                  <Eye className="h-3.5 w-3.5 mr-1" />
-                  Inspect Full Report & Resume
-                </Button>
-
-                <div className="flex items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleOpenAction(item, "confirm_reject")}
-                    className="text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-50"
-                  >
-                    <XCircle className="h-3.5 w-3.5 mr-1" />
-                    Confirm Rejection
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={() => handleOpenAction(item, "promote")}
-                    className="bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs shadow-sm"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
-                    Promote to Shortlist
-                  </Button>
-                </div>
-              </CardFooter>
-            </Card>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Decision Resolution Dialog */}
-      <Dialog
-        open={Boolean(selectedCandidate && actionType)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setSelectedCandidate(null);
-            setActionType(null);
-          }
-        }}
-      >
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>
-              {actionType === "promote" ? "Promote Candidate to Shortlist" : "Confirm Candidate Rejection"}
-            </DialogTitle>
-            <DialogDescription>
-              Candidate: <strong>{selectedCandidate?.candidate_name || selectedCandidate?.candidate_id}</strong>
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-3 py-2">
-            <Label htmlFor="reviewNotes" className="text-xs font-semibold text-slate-700">
-              Reviewer Justification / Audit Notes
-            </Label>
-            <Textarea
-              id="reviewNotes"
-              placeholder={
-                actionType === "promote"
-                  ? "e.g. Exceptional domain experience compensates for missing secondary qualification..."
-                  : "e.g. Confirmed must-have Python experience is insufficient based on resume evidence..."
-              }
-              value={reviewNotes}
-              onChange={(e) => setReviewNotes(e.target.value)}
-              rows={4}
-              className="text-xs"
-            />
-          </div>
-
-          <DialogFooter className="gap-2 sm:gap-0">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setSelectedCandidate(null);
-                setActionType(null);
-              }}
-              disabled={actionMutation.isPending}
-            >
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              onClick={handleConfirmAction}
-              disabled={actionMutation.isPending}
-              className={
-                actionType === "promote"
-                  ? "bg-emerald-600 hover:bg-emerald-500 text-white"
-                  : "bg-rose-600 hover:bg-rose-500 text-white"
-              }
-            >
-              {actionMutation.isPending ? "Recording..." : "Confirm & Save Decision"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={isReconcileDialogOpen} onOpenChange={setIsReconcileDialogOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Re-evaluate selected recommendations?</DialogTitle>
-            <DialogDescription>
-              This will apply the current reconciliation policy to {selectedApplicationIds.length} selected stored assessment{selectedApplicationIds.length === 1 ? "" : "s"}. It does not reprocess resumes or call AI providers, and confirmed recruiter decisions are preserved.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setIsReconcileDialogOpen(false)} disabled={reconcileMutation.isPending}>Cancel</Button>
-            <Button size="sm" onClick={() => reconcileMutation.mutate()} disabled={reconcileMutation.isPending} className="bg-indigo-600 hover:bg-indigo-500 text-white">
-              {reconcileMutation.isPending ? "Re-evaluating…" : "Re-evaluate recommendations"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </div>
-  );
+  if (queueQuery.isLoading) return <div className="flex min-h-[55vh] items-center justify-center"><LoadingSpinner size="lg" text="Loading manual review cases…" /></div>;
+  if (queueQuery.isError) return <EmptyState icon={AlertCircle} title="Unable to load the review queue" description="The review request failed, so no pending-case count is being shown." actionLabel="Try again" onAction={refresh} />;
+  return <div className="space-y-5">
+    <header className="flex flex-col gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end sm:justify-between"><div><h1 className="text-3xl font-semibold tracking-tight text-slate-900">Human Review Queue</h1><p className="mt-1 text-sm text-slate-500">Investigate uncertain assessments and resolve flagged cases.</p></div><Button variant="outline" size="sm" disabled={queueQuery.isFetching || screeningQuery.isFetching} onClick={refresh}><RefreshCw className={`mr-1.5 h-4 w-4 ${queueQuery.isFetching || screeningQuery.isFetching ? "animate-spin" : ""}`} />Refresh</Button></header>
+    <section className="grid gap-4 sm:grid-cols-2"><Metric label="Pending reviews" value={unresolvedItems.length} detail="Current unresolved review-queue records" tone="amber" /><Metric label="Total assessed applications" value={assessedCount == null ? "Unavailable" : assessedCount} detail="Latest screening run" tone="indigo" /></section>
+    <p className="text-xs text-slate-500">The available API exposes unresolved review items only; resolved-case history is not shown because no review-history endpoint is available.</p>
+    {reconciliationResult && <section className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4"><p className="text-sm font-semibold text-indigo-950">Latest recommendation re-evaluation</p><p className="mt-1 text-xs text-indigo-800">Stored assessments were reused. No resume processing, retrieval, reranking, or AI evaluation was run.</p><div className="mt-3 space-y-1 text-xs text-slate-700">{reconciliationResult.reconciled.map((entry) => <p key={`changed-${entry.application_id}`}>Updated: {entry.reason || entry.recommendation || entry.application_id}</p>)}{reconciliationResult.unchanged.map((entry) => <p key={`same-${entry.application_id}`}>Unchanged: {entry.reason || entry.code || entry.application_id}</p>)}{reconciliationResult.failures.map((entry) => <p key={`failure-${entry.application_id}`}>Not re-evaluated: {entry.code || entry.reason || entry.application_id}</p>)}</div></section>}
+    {isAdmin && unresolvedItems.length > 0 && <section className="flex flex-col gap-3 rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 lg:flex-row lg:items-center lg:justify-between"><div><p className="text-sm font-semibold text-indigo-950">Re-evaluate recommendations</p><p className="mt-1 text-xs leading-5 text-indigo-800">Reuses selected stored assessments under the current policy. It does not call Textract, Voyage, or Groq.</p>{!screeningQuery.data?.screening_run_id && <p className="mt-1 text-xs text-amber-800">The screening run is unavailable, so this action cannot be submitted.</p>}</div><div className="flex flex-wrap items-center gap-2"><label className="flex items-center gap-2 text-xs text-indigo-900"><input type="checkbox" checked={eligibleIds.length > 0 && eligibleIds.every((id) => selectedApplicationIds.includes(id))} onChange={(event) => setSelectedApplicationIds(event.target.checked ? eligibleIds : [])} />Select eligible ({eligibleIds.length})</label><Button size="sm" disabled={!screeningQuery.data?.screening_run_id || selectedApplicationIds.length === 0 || reconcileMutation.isPending} onClick={() => setReconcileOpen(true)}><ClipboardCheck className="mr-1.5 h-4 w-4" />Re-evaluate selected</Button></div></section>}
+    {!isAdmin && unresolvedItems.length > 0 && <p className="text-xs text-slate-500">Only an organization administrator can re-evaluate stored recommendations. Server authorization remains enforced.</p>}
+    {unresolvedItems.length === 0 ? <EmptyState icon={CheckCircle2} title={screeningMissing ? "No screening run found" : "No candidates currently require manual review"} description={screeningMissing ? "Run screening before review cases can be created." : "There are no unresolved review-queue records for this job."} actionLabel="Open screening results" onAction={() => navigate(`/recruiter/jobs/${jobId}/candidates`)} /> : <section className="grid gap-5 xl:grid-cols-[minmax(280px,0.35fr)_minmax(0,0.65fr)]"><aside className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] xl:max-h-[calc(100vh-260px)]"><div className="border-b border-slate-100 p-3"><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search review cases" className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100" /></div><div className="max-h-[520px] overflow-y-auto p-2 xl:max-h-[calc(100vh-330px)]">{filteredItems.map((item) => { const id = applicationIdForReview(item, screeningQuery.data); const name = candidateNameForReview(item, screeningQuery.data); const rank = screeningQuery.data?.candidates?.find((candidate) => candidate.application_id === id || candidate.candidate_id === item.candidate_id)?.rerank_rank ?? item.rerank_rank; const selected = item.candidate_id === selectedItem?.candidate_id; return <button type="button" key={item.candidate_id} onClick={() => setSelectedCandidateId(item.candidate_id)} className={`mb-2 w-full rounded-lg border p-3 text-left transition-colors ${selected ? "border-indigo-300 bg-indigo-50" : "border-slate-200 bg-white hover:bg-slate-50"}`}><div className="flex items-center gap-2"><span className="grid h-7 w-7 place-items-center rounded-full bg-indigo-100 text-[11px] font-semibold text-indigo-700">{initials(name)}</span><span className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-900">{name}</span>{rank != null && <span className="text-xs text-slate-500">Rank #{rank}</span>}</div><p className="mt-2 truncate text-xs text-amber-800">{reviewFlagLabel(item.flag_reasons?.[0] || item.reason || "Requires review")}</p>{isAdmin && id && <label className="mt-2 flex items-center gap-2 text-xs text-slate-600" onClick={(event) => event.stopPropagation()}><input type="checkbox" checked={selectedApplicationIds.includes(id)} onChange={(event) => toggleReconcile(id, event.target.checked)} />Re-evaluate stored assessment</label>}</button>; })}{filteredItems.length === 0 && <p className="p-4 text-center text-sm text-slate-500">No review cases match this search.</p>}</div></aside>
+      <ReviewDetail item={selectedItem} applicationId={selectedApplicationId} application={selectedApp} ranking={ranking} report={report} recommendation={recommendation} reason={recommendationReason} flags={resolutionFlags} hasFinalDecision={hasFinalDecision} reportLoading={selectedReportQuery.isLoading} reportError={selectedReportQuery.isError} isMutating={actionMutation.isPending} onDeepDive={() => selectedApplicationId && navigate(`/recruiter/jobs/${jobId}/candidates/${selectedApplicationId}`)} onAction={(next) => { setAction(next); setNotes(""); }} />
+    </section>}
+    <Dialog open={Boolean(action && selectedItem)} onOpenChange={(open) => { if (!open) setAction(null); }}><DialogContent><DialogHeader><DialogTitle>{action ? actionCopy[action].title : "Resolve review"}</DialogTitle><DialogDescription>{action ? `${actionCopy[action].description} Candidate: ${selectedItem ? candidateNameForReview(selectedItem, screeningQuery.data) : ""}.` : ""}</DialogDescription></DialogHeader><div className="py-2"><label htmlFor="review-note" className="text-sm font-medium text-slate-700">Reviewer note (optional)</label><Textarea id="review-note" value={notes} onChange={(event) => setNotes(event.target.value)} className="mt-2 min-h-24" placeholder="Record the rationale for this review action." /></div><DialogFooter><Button variant="outline" disabled={actionMutation.isPending} onClick={() => setAction(null)}>Cancel</Button><Button disabled={actionMutation.isPending} variant={action === "confirm_reject" ? "destructive" : "default"} onClick={() => actionMutation.mutate()}>{actionMutation.isPending ? "Saving…" : action ? actionCopy[action].button : "Confirm"}</Button></DialogFooter></DialogContent></Dialog>
+    <Dialog open={reconcileOpen} onOpenChange={setReconcileOpen}><DialogContent><DialogHeader><DialogTitle>Re-evaluate selected recommendations?</DialogTitle><DialogDescription>This applies the current reconciliation policy to {selectedApplicationIds.length} stored assessment{selectedApplicationIds.length === 1 ? "" : "s"}. It reuses existing evidence and preserves confirmed recruiter decisions.</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" disabled={reconcileMutation.isPending} onClick={() => setReconcileOpen(false)}>Cancel</Button><Button disabled={reconcileMutation.isPending} onClick={() => reconcileMutation.mutate()}>{reconcileMutation.isPending ? "Re-evaluating…" : "Re-evaluate recommendations"}</Button></DialogFooter></DialogContent></Dialog>
+  </div>;
 };
+
+function Metric({ label, value, detail, tone }: { label: string; value: number | string; detail: string; tone: "amber" | "indigo" }) { return <article className="rounded-xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><div className="flex items-center justify-between"><p className="text-sm text-slate-500">{label}</p><span className={`h-2.5 w-2.5 rounded-full ${tone === "amber" ? "bg-amber-500" : "bg-indigo-500"}`} /></div><p className="mt-3 text-3xl font-semibold tracking-tight text-slate-900">{value}</p><p className="mt-1 text-xs text-slate-500">{detail}</p></article>; }
+
+function ReviewDetail({ item, applicationId, application, ranking, report, recommendation, reason, flags, hasFinalDecision, reportLoading, reportError, isMutating, onDeepDive, onAction }: { item?: ReviewQueueItem; applicationId?: string; application?: import("../../types").CandidateApplication; ranking?: import("../../types").ScreeningCandidate; report?: import("../../types").CandidateReport; recommendation?: string; reason?: string; flags: string[]; hasFinalDecision: boolean; reportLoading: boolean; reportError: boolean; isMutating: boolean; onDeepDive: () => void; onAction: (action: ReviewAction) => void }) {
+  if (!item) return <EmptyState icon={ShieldAlert} title="Select a review case" description="Choose a pending candidate to inspect the persisted assessment and available actions." />;
+  const name = application?.candidate_name || item.candidate_name || "Candidate";
+  const rank = ranking?.rerank_rank ?? item.rerank_rank;
+  const score = ranking?.rerank_score;
+  const reportReason = reason || "No persisted reconciliation reason is available.";
+  return <article className="min-w-0 rounded-xl border border-slate-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-start sm:justify-between"><div><h2 className="text-lg font-semibold text-slate-900">{name}</h2><p className="mt-1 text-sm text-slate-500">{rank == null ? "Semantic rank unavailable" : `Semantic rank #${rank}`}</p></div><Button variant="outline" size="sm" disabled={!applicationId} onClick={onDeepDive}>Open Deep Dive <ArrowRight className="ml-1 h-4 w-4" /></Button></div><div className="mt-4 grid gap-3 sm:grid-cols-3"><DetailMetric label="Semantic relevance" value={score == null ? "Unavailable" : score.toFixed(3)} /><DetailMetric label="Rubric assessment" value={report?.final_score == null ? "Unavailable" : `${report.final_score} / 100`} /><DetailMetric label="Final decision" value={decisionLabel(application?.decision)} /></div><div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-4"><p className="text-sm font-semibold text-amber-950">Why human review is required</p><p className="mt-2 text-sm leading-6 text-amber-900">{reportReason}</p>{flags.length > 0 && <ul className="mt-3 space-y-1 text-xs text-amber-900">{[...new Set(flags)].map((flag) => <li key={flag}>• {reviewFlagLabel(flag)}</li>)}</ul>}</div><div className="mt-4 grid gap-4 sm:grid-cols-2"><section><h3 className="text-sm font-semibold text-slate-900">Relevant assessment evidence</h3>{reportLoading ? <p className="mt-2 text-sm text-slate-500">Loading selected assessment…</p> : report?.strengths?.length ? <ul className="mt-2 space-y-2 text-sm text-emerald-800">{report.strengths.slice(0, 3).map((strength) => <li key={strength}>✓ {strength}</li>)}</ul> : <p className="mt-2 text-sm text-slate-500">No persisted strengths are available.</p>}</section><section><h3 className="text-sm font-semibold text-slate-900">Requirement gaps</h3>{report?.gaps?.length ? <ul className="mt-2 space-y-2 text-sm text-orange-800">{report.gaps.slice(0, 3).map((gap) => <li key={gap}>• {gap}</li>)}</ul> : <p className="mt-2 text-sm text-slate-500">No persisted gaps are available.</p>}</section></div>{reportError && <p className="mt-4 text-xs text-amber-800">The selected report could not be loaded; available queue and screening data remains shown.</p>}<div className="mt-5 flex flex-wrap gap-2 border-t border-slate-100 pt-4">{!hasFinalDecision ? <><Button size="sm" disabled={isMutating} onClick={() => onAction("promote")}><CheckCircle2 className="mr-1.5 h-4 w-4" />Confirm shortlist</Button><Button variant="outline" size="sm" disabled={isMutating} onClick={() => onAction("confirm_reject")} className="border-rose-200 text-rose-700 hover:bg-rose-50"><XCircle className="mr-1.5 h-4 w-4" />Confirm rejection</Button></> : <Badge variant="success">Final decision: {decisionLabel(application?.decision)}</Badge>}<Button variant="outline" size="sm" disabled={isMutating} onClick={() => onAction("fix_rubric")}><Wrench className="mr-1.5 h-4 w-4" />Mark for rubric review</Button></div><p className="mt-3 text-xs text-slate-500">AI recommendation: {recLabel(recommendation)}. Recruiter confirmation remains separate from the assessment.</p></article>;
+}
+function DetailMetric({ label, value }: { label: string; value: string }) { return <div className="rounded-lg bg-slate-50 p-3"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 text-base font-semibold text-slate-900">{value}</p></div>; }

@@ -209,8 +209,11 @@ export const recruiterApi = {
     return apiFetch<Rubric>(`/jobs/${jobId}/rubric`, {}, "recruiter");
   },
 
-  approveRubric: (jobId: string) => {
-    return apiFetch<Rubric>(`/jobs/${jobId}/rubric/approve`, { method: "POST" }, "recruiter");
+  approveRubric: (jobId: string, criteria?: Rubric["criteria"]) => {
+    return apiFetch<Rubric>(`/jobs/${jobId}/rubric/approve`, {
+      method: "POST",
+      ...(criteria ? { body: JSON.stringify({ criteria }) } : {}),
+    }, "recruiter");
   },
 
   // Pipeline & Screening
@@ -225,6 +228,13 @@ export const recruiterApi = {
 
   getApplication: (jobId: string, applicationId: string) =>
     apiFetch<CandidateApplication>(`/jobs/${jobId}/applications/${applicationId}`, {}, "recruiter"),
+
+  archiveApplication: (jobId: string, applicationId: string) =>
+    apiFetch<{ application_id: string; status: "ARCHIVED"; message: string }>(
+      `/jobs/${jobId}/applications/${applicationId}`,
+      { method: "DELETE" },
+      "recruiter",
+    ),
 
   runScreening: (jobId: string, shortlistCount: number = 5) => {
     return apiFetch<{ screening_run_id: string; status: string }>(`/jobs/${jobId}/screening`, {

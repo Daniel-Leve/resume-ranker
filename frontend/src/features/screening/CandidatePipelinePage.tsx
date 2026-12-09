@@ -1,443 +1,120 @@
-import React, { useState } from "react";
-import { useParams, useNavigate, Link } from "react-router-dom";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import {
-  Play,
-  ArrowLeft,
-  ArrowRight,
-  RefreshCw,
-  Users,
-  Award,
-  AlertTriangle,
-  FileCheck2,
-  Sliders,
-  CheckCircle2,
-  ExternalLink,
-  Sparkles,
-} from "lucide-react";
-import { recruiterApi } from "../../lib/api";
-import { Button } from "../../components/ui/button";
-import { Input } from "../../components/ui/input";
+import React, { useMemo, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertCircle, ArrowRight, ClipboardCheck, Loader2, Play, RefreshCw, Sparkles, Users } from "lucide-react";
+import { getRecruiterTenantId, recruiterApi, type ApiError } from "../../lib/api";
 import { Badge } from "../../components/ui/badge";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
+import { Button } from "../../components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../components/ui/dialog";
+import { Input } from "../../components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui/table";
-import { LoadingSpinner } from "../../components/shared/LoadingSpinner";
 import { EmptyState } from "../../components/shared/EmptyState";
-import { formatDate } from "../../lib/utils";
+import { LoadingSpinner } from "../../components/shared/LoadingSpinner";
 import { useToast } from "../../components/ui/toast";
+import { formatDate } from "../../lib/utils";
+import { assessmentLabel, createScreeningRows, decisionLabel, filterScreeningRows, isConfirmable, isUnresolvedReview, type RecommendationFilter, type ScreeningRow } from "./screeningData";
+
+const PAGE_SIZE = 25;
+const activeRun = (status?: string) => ["QUEUED", "RUNNING", "RUNNING_PHASE2", "RUNNING_PHASE3", "QUEUED_PHASE4", "RUNNING_PHASE4"].includes(status || "");
+const activeAssessment = (status?: string) => status === "QUEUED" || status === "RUNNING";
+
+function recommendationBadge(recommendation?: string) {
+  if (recommendation === "RECOMMENDED_SHORTLIST") return <Badge variant="success">Recommended shortlist</Badge>;
+  if (recommendation === "RECOMMENDED_REJECT") return <Badge variant="secondary">Recommended rejection</Badge>;
+  if (recommendation === "NEEDS_REVIEW") return <Badge variant="warning">Needs review</Badge>;
+  return <span className="text-xs text-slate-500">Not available</span>;
+}
+function decisionBadge(decision?: string) {
+  if (decision === "SHORTLISTED") return <Badge variant="success">Shortlisted</Badge>;
+  if (decision === "REJECTED" || decision === "CONFIRMED_REJECT") return <Badge variant="danger">Rejected</Badge>;
+  return <Badge variant="secondary">{decisionLabel(decision)}</Badge>;
+}
+function statusTone(status?: string) {
+  if (status === "COMPLETED") return "text-emerald-700 bg-emerald-50 border-emerald-100";
+  if (status === "FAILED") return "text-rose-700 bg-rose-50 border-rose-100";
+  if (status === "PAUSED_BUDGET" || status === "AWAITING_RUBRIC_APPROVAL") return "text-amber-700 bg-amber-50 border-amber-100";
+  if (activeAssessment(status) || activeRun(status)) return "text-blue-700 bg-blue-50 border-blue-100";
+  return "text-slate-600 bg-slate-50 border-slate-200";
+}
+function LifecycleStep({ label, status, detail }: { label: string; status?: string; detail: string }) {
+  return <div className="min-w-0 flex-1 border-b border-slate-100 py-3 last:border-b-0 xl:border-b-0 xl:border-r xl:px-4 xl:first:pl-0 xl:last:border-r-0 xl:last:pr-0"><div className="flex items-center gap-2"><span className={`grid h-5 w-5 place-items-center rounded-full border text-[10px] font-bold ${statusTone(status)}`}>{status === "COMPLETED" ? "✓" : "•"}</span><p className="text-sm font-medium text-slate-800">{label}</p></div><p className="mt-1 pl-7 text-xs text-slate-500">{detail}</p><span className={`mt-2 ml-7 inline-flex rounded-md border px-2 py-0.5 text-[10px] font-semibold ${statusTone(status)}`}>{assessmentLabel(status)}</span></div>;
+}
 
 export const CandidatePipelinePage: React.FC = () => {
   const { jobId } = useParams<{ jobId: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { toast } = useToast();
-
-  const [shortlistCount, setShortlistCount] = useState<number>(5);
-  const [recommendationGroup, setRecommendationGroup] = useState<"ALL" | "RECOMMENDED_SHORTLIST" | "RECOMMENDED_REJECT" | "NEEDS_REVIEW" | "PENDING">("ALL");
+  const [skip, setSkip] = useState(0);
+  const [filter, setFilter] = useState<RecommendationFilter>("ALL");
   const [selectedApplicationIds, setSelectedApplicationIds] = useState<string[]>([]);
+  const [runDialogOpen, setRunDialogOpen] = useState(false);
+  const [confirmationOpen, setConfirmationOpen] = useState(false);
+  const [shortlistInput, setShortlistInput] = useState("5");
 
-  const { data: job } = useQuery({
-    queryKey: ["job-detail", jobId],
-    queryFn: () => recruiterApi.getJob(jobId!),
-    enabled: Boolean(jobId),
-  });
+  const jobQuery = useQuery({ queryKey: ["job-detail", jobId], queryFn: () => recruiterApi.getJob(jobId!), enabled: Boolean(jobId), retry: false });
+  const applicationsQuery = useQuery({ queryKey: ["recruiter-applications", jobId, { limit: PAGE_SIZE, skip }], queryFn: () => recruiterApi.getApplications(jobId!, { limit: PAGE_SIZE, skip }), enabled: Boolean(jobId), placeholderData: (previous) => previous });
+  const screeningResultsQuery = useQuery({ queryKey: ["screening-results", jobId], queryFn: () => recruiterApi.getScreeningResults(jobId!), enabled: Boolean(jobId), retry: false, refetchInterval: (query) => activeRun(query.state.data?.status) || activeAssessment(query.state.data?.phase4_status) ? 4000 : false });
+  const screeningStatusQuery = useQuery({ queryKey: ["screening-status", jobId], queryFn: () => recruiterApi.getScreeningStatus(jobId!), enabled: Boolean(jobId), retry: false, refetchInterval: (query) => activeRun(query.state.data?.screening_run_status) ? 4000 : false });
+  const profileQuery = useQuery({ queryKey: ["recruiter-profile"], queryFn: recruiterApi.getProfile, retry: false });
+  const tenantQuery = useQuery({ queryKey: ["current-recruiter-tenant"], queryFn: getRecruiterTenantId, retry: false });
+  const job = jobQuery.data;
+  const result = screeningResultsQuery.data;
+  const screeningStatus = screeningStatusQuery.data;
+  const applications = applicationsQuery.data?.applications ?? [];
+  const rows = useMemo(() => createScreeningRows(applications, result), [applications, result]);
+  const visibleRows = useMemo(() => filterScreeningRows(rows, filter), [filter, rows]);
+  const isAdmin = profileQuery.data?.tenants.some((tenant) => tenant.tenant_id === tenantQuery.data && tenant.role === "ADMIN") ?? false;
+  const targetShortlist = job?.final_shortlisted_candidates_count ?? screeningStatus?.target_shortlisted_count ?? 5;
+  const selectedRows = rows.filter((row) => selectedApplicationIds.includes(row.application.application_id));
+  const selectedRecommendation = selectedRows[0]?.recommendation;
+  const selectedLabel = selectedRecommendation === "RECOMMENDED_SHORTLIST" ? "shortlists" : "rejections";
+  const clearRecommendationFilter = filter === "RECOMMENDED_SHORTLIST" || filter === "RECOMMENDED_REJECT" ? filter : undefined;
+  const selectableRows = visibleRows.filter((row) => isConfirmable(row) && (!selectedRecommendation || row.recommendation === selectedRecommendation) && (!clearRecommendationFilter || row.recommendation === clearRecommendationFilter));
+  const latestResultMissing = screeningResultsQuery.isError && (screeningResultsQuery.error as ApiError | undefined)?.status === 404;
+  const unresolvedReviewCount = rows.filter((row) => isUnresolvedReview(row.application)).length;
+  const groupCounts = { shortlist: rows.filter((row) => row.recommendation === "RECOMMENDED_SHORTLIST").length, reject: rows.filter((row) => row.recommendation === "RECOMMENDED_REJECT").length, review: unresolvedReviewCount, pending: rows.filter((row) => row.assessmentStatus !== "COMPLETED").length, assessed: rows.filter((row) => row.assessmentStatus === "COMPLETED").length };
 
-  const {
-    data: applicationPage,
-    isLoading: isLoadingApps,
-    refetch: refetchApps,
-    isFetching,
-  } = useQuery({
-    queryKey: ["recruiter-applications", jobId, { limit: 50, skip: 0 }],
-    queryFn: () => recruiterApi.getApplications(jobId!),
-    enabled: Boolean(jobId),
-  });
+  const refresh = () => { void applicationsQuery.refetch(); void screeningResultsQuery.refetch(); void screeningStatusQuery.refetch(); };
+  const invalidateScreening = () => { queryClient.invalidateQueries({ queryKey: ["recruiter-applications", jobId] }); queryClient.invalidateQueries({ queryKey: ["screening-results", jobId] }); queryClient.invalidateQueries({ queryKey: ["screening-status", jobId] }); queryClient.invalidateQueries({ queryKey: ["review-queue", jobId] }); queryClient.invalidateQueries({ queryKey: ["job-detail", jobId] }); };
+  const runMutation = useMutation({ mutationFn: () => recruiterApi.runScreening(jobId!, Number(shortlistInput)), onSuccess: (response) => { setRunDialogOpen(false); toast({ title: "Screening queued", description: `Run ${response.screening_run_id} has been queued. Results refresh while work is active.`, variant: "success" }); invalidateScreening(); }, onError: (error: Error) => toast({ title: "Unable to start screening", description: error.message || "The screening request could not be queued.", variant: "destructive" }) });
+  const resumePhase4Mutation = useMutation({ mutationFn: () => recruiterApi.resumePhase4(jobId!, result!.screening_run_id), onSuccess: () => { toast({ title: "Assessment queued", description: "The existing retrieval and ranking results will be reused.", variant: "success" }); invalidateScreening(); }, onError: (error: Error) => toast({ title: "Unable to resume assessment", description: error.message || "The current assessment could not be queued.", variant: "destructive" }) });
+  const batchMutation = useMutation({ mutationFn: () => recruiterApi.confirmRecommendationBatch(jobId!, result!.screening_run_id, selectedApplicationIds), onSuccess: (response) => { setConfirmationOpen(false); setSelectedApplicationIds([]); toast({ title: `${response.confirmed_count} decision${response.confirmed_count === 1 ? "" : "s"} confirmed`, description: response.failed_count ? `${response.failed_count} selection${response.failed_count === 1 ? "" : "s"} could not be confirmed. Review the refreshed results.` : "Stored recommendations were confirmed.", variant: response.failed_count ? "destructive" : "success" }); invalidateScreening(); }, onError: (error: Error) => toast({ title: "Batch confirmation failed", description: error.message || "No decisions were confirmed.", variant: "destructive" }) });
 
-  const applications = applicationPage?.applications ?? [];
-  const { data: screeningResults } = useQuery({
-    queryKey: ["screening-results", jobId],
-    queryFn: () => recruiterApi.getScreeningResults(jobId!),
-    enabled: Boolean(jobId),
-    retry: false,
-  });
-  const rankings = new Map((screeningResults?.candidates ?? []).flatMap((candidate) =>
-    candidate.application_id ? [[candidate.application_id, candidate] as const] : []
-  ));
-  const orderedApplications = [...applications].sort((left, right) => {
-    const leftRank = rankings.get(left.application_id)?.rerank_rank;
-    const rightRank = rankings.get(right.application_id)?.rerank_rank;
-    if (leftRank == null && rightRank == null) return 0;
-    if (leftRank == null) return 1;
-    if (rightRank == null) return -1;
-    return leftRank - rightRank;
-  });
-  const visibleApplications = orderedApplications.filter((application) => {
-    if (recommendationGroup === "ALL") return true;
-    if (recommendationGroup === "PENDING") return application.phase4_status !== "COMPLETED";
-    if (recommendationGroup === "NEEDS_REVIEW") return application.review_status === "NEEDS_REVIEW";
-    return application.recommendation === recommendationGroup;
-  });
-  const confirmableVisibleIds = visibleApplications
-    .filter((application) => application.recommendation === "RECOMMENDED_SHORTLIST" || application.recommendation === "RECOMMENDED_REJECT")
-    .map((application) => application.application_id);
-  const groupCounts = {
-    shortlist: applications.filter((application) => application.recommendation === "RECOMMENDED_SHORTLIST").length,
-    reject: applications.filter((application) => application.recommendation === "RECOMMENDED_REJECT").length,
-    review: applications.filter((application) => application.review_status === "NEEDS_REVIEW").length,
-    pending: applications.filter((application) => application.phase4_status !== "COMPLETED").length,
-  };
+  const changeFilter = (next: RecommendationFilter) => { setFilter(next); setSelectedApplicationIds([]); };
+  const toggleRow = (row: ScreeningRow, checked: boolean) => { const id = row.application.application_id; if (!checked) return setSelectedApplicationIds((current) => current.filter((item) => item !== id)); if (selectedRecommendation && selectedRecommendation !== row.recommendation) return; setSelectedApplicationIds((current) => [...new Set([...current, id])]); };
+  const selectAllVisible = (checked: boolean) => setSelectedApplicationIds(checked ? selectableRows.map((row) => row.application.application_id) : []);
+  const canResumePhase4 = Boolean(result?.screening_run_id && result?.phase3_status === "COMPLETED" && ["NOT_STARTED", "FAILED", "PAUSED_BUDGET"].includes(result.phase4_status || "") && screeningStatus?.rubric_status === "APPROVED");
+  const canRun = isAdmin && !activeRun(screeningStatus?.screening_run_status) && !runMutation.isPending;
+  const total = applicationsQuery.data?.total ?? 0;
+  const page = Math.floor(skip / PAGE_SIZE) + 1;
+  const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  if (jobQuery.isLoading || applicationsQuery.isLoading && !applicationsQuery.data) return <div className="flex min-h-[55vh] items-center justify-center"><LoadingSpinner size="lg" text="Loading screening workspace…" /></div>;
+  if (jobQuery.isError || !job) return <EmptyState icon={AlertCircle} title="Unable to load this job" description="The job may be unavailable to your organization." />;
 
-  const { data: screeningStatus } = useQuery({
-    queryKey: ["screening-status", jobId],
-    queryFn: () => recruiterApi.getScreeningStatus(jobId!),
-    enabled: Boolean(jobId),
-    refetchInterval: (query) => {
-      const s = query.state.data?.screening_run_status;
-      return s === "QUEUED" || s?.startsWith("RUNNING") ? 4000 : false;
-    },
-  });
-
-  const runScreeningMutation = useMutation({
-    mutationFn: () => recruiterApi.runScreening(jobId!, shortlistCount),
-    onSuccess: (data) => {
-      toast({
-        title: "AI Screening Initiated",
-        description: `Screening run ${data.screening_run_id || "started"}. Evaluating candidates against rubric...`,
-        variant: "default",
-      });
-      queryClient.invalidateQueries({ queryKey: ["screening-status", jobId] });
-      queryClient.invalidateQueries({ queryKey: ["recruiter-applications", jobId] });
-    },
-    onError: (err: any) => {
-      toast({
-        title: "Screening Failed",
-        description: err.message || "Could not trigger screening run.",
-        variant: "destructive",
-      });
-    },
-  });
-
-  const resumePhase4Mutation = useMutation({
-    mutationFn: () => recruiterApi.resumePhase4(jobId!, screeningResults!.screening_run_id),
-    onSuccess: () => {
-      toast({ title: "Assessment queued", description: "Phase 4 will reuse the completed ranking; retrieval and reranking will not run again." });
-      queryClient.invalidateQueries({ queryKey: ["screening-results", jobId] });
-      queryClient.invalidateQueries({ queryKey: ["screening-status", jobId] });
-    },
-    onError: (err: any) => toast({ title: "Could not queue assessment", description: err.message || "Try again after checking the rubric status.", variant: "destructive" }),
-  });
-
-  const batchConfirmationMutation = useMutation({
-    mutationFn: () => recruiterApi.confirmRecommendationBatch(jobId!, screeningResults!.screening_run_id, selectedApplicationIds),
-    onSuccess: (result) => {
-      toast({
-        title: `${result.confirmed_count} decision${result.confirmed_count === 1 ? "" : "s"} confirmed`,
-        description: result.failed_count ? `${result.failed_count} selection${result.failed_count === 1 ? "" : "s"} could not be confirmed.` : "Candidate-facing feedback was published only for confirmed rejections with available feedback.",
-        variant: result.failed_count ? "destructive" : "default",
-      });
-      setSelectedApplicationIds([]);
-      queryClient.invalidateQueries({ queryKey: ["recruiter-applications", jobId] });
-      queryClient.invalidateQueries({ queryKey: ["screening-results", jobId] });
-    },
-    onError: (err: any) => toast({ title: "Batch confirmation failed", description: err.message || "No decisions were confirmed.", variant: "destructive" }),
-  });
-
-  const getDecisionBadge = (decision?: string) => {
-    switch (decision) {
-      case "SHORTLISTED":
-        return <Badge variant="success">Shortlisted</Badge>;
-      case "NEEDS_REVIEW":
-        return <Badge variant="warning">Needs Review</Badge>;
-      case "REJECTED":
-        return <Badge variant="destructive">Rejected</Badge>;
-      default:
-        return <Badge variant="secondary">Undecided</Badge>;
-    }
-  };
-
-  const reviewQueueCount = applications.filter((a) => a.review_status === "NEEDS_REVIEW").length;
-
-  return (
-    <div className="space-y-6">
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={() => navigate("/recruiter/jobs")}
-        className="text-slate-600 hover:text-slate-900 -ml-2"
-      >
-        <ArrowLeft className="h-4 w-4 mr-2" />
-        Back to Jobs
-      </Button>
-
-      {/* Header Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-200">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-              Candidate Pipeline: {job?.title || jobId}
-            </h1>
-          </div>
-          <p className="text-sm text-slate-500 mt-1">
-            Track retrieval, semantic relevance, independent rubric assessment, and recruiter decisions separately.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => navigate(`/recruiter/jobs/${jobId}/rubric`)}
-            className="text-slate-700 text-xs"
-          >
-            <Sliders className="h-3.5 w-3.5 mr-1 text-slate-500" />
-            Rubric Studio
-          </Button>
-
-          {reviewQueueCount > 0 && (
-            <Button
-              size="sm"
-              onClick={() => navigate(`/recruiter/jobs/${jobId}/review-queue`)}
-              className="bg-amber-600 hover:bg-amber-500 text-white font-semibold text-xs"
-            >
-              <AlertTriangle className="h-3.5 w-3.5 mr-1" />
-              Review Queue ({reviewQueueCount})
-            </Button>
-          )}
-          {screeningResults?.screening_run_id && ["NOT_STARTED", "FAILED", "PAUSED_BUDGET", "AWAITING_RUBRIC_APPROVAL"].includes(screeningResults.phase4_status || "") && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={resumePhase4Mutation.isPending || screeningResults.phase4_status === "AWAITING_RUBRIC_APPROVAL"}
-              onClick={() => resumePhase4Mutation.mutate()}
-              className="text-xs"
-            >
-              {resumePhase4Mutation.isPending ? "Queuing assessment…" : "Start rubric assessment"}
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {/* Screening Execution Bar */}
-      <Card className="border-indigo-100 bg-gradient-to-r from-indigo-50/50 via-white to-slate-50 border shadow-sm">
-        <CardContent className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <div className="h-10 w-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-md">
-              <Sparkles className="h-5 w-5" />
-            </div>
-            <div>
-              <h3 className="font-bold text-slate-900 text-sm">
-                Automated Screening Engine
-              </h3>
-              <p className="text-xs text-slate-500">
-                Starts retrieval and semantic ranking, then queues bounded rubric assessment when an approved rubric is available.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2">
-              <label htmlFor="pipelineShortlist" className="text-xs font-semibold text-slate-600">
-                Top N:
-              </label>
-              <Input
-                id="pipelineShortlist"
-                type="number"
-                min={1}
-                max={20}
-                value={shortlistCount}
-                onChange={(e) => setShortlistCount(parseInt(e.target.value, 10) || 5)}
-                className="w-16 h-9 text-xs"
-                disabled={runScreeningMutation.isPending}
-              />
-            </div>
-
-            <Button
-              onClick={() => runScreeningMutation.mutate()}
-              disabled={runScreeningMutation.isPending}
-              className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs h-9 px-4 shadow-sm"
-            >
-              {runScreeningMutation.isPending ? (
-                <div className="flex items-center gap-1.5">
-                  <LoadingSpinner size="sm" className="text-white" />
-                  <span>Screening...</span>
-                </div>
-              ) : (
-                <span className="flex items-center gap-1.5">
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                  Run AI Screening
-                </span>
-              )}
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Candidates Leaderboard */}
-      <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold text-slate-900">
-            Applicants & Leaderboard ({applications.length})
-          </h2>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => refetchApps()}
-            disabled={isFetching}
-            className="text-xs text-slate-500"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 mr-1 ${isFetching ? "animate-spin" : ""}`} />
-            Refresh
-          </Button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2" aria-label="Application recommendation groups">
-          {([
-            ["ALL", `All applicants (${applications.length})`],
-            ["RECOMMENDED_SHORTLIST", `Recommended shortlist (${groupCounts.shortlist})`],
-            ["RECOMMENDED_REJECT", `Recommended rejection (${groupCounts.reject})`],
-            ["NEEDS_REVIEW", `Needs review (${groupCounts.review})`],
-            ["PENDING", `Assessment pending (${groupCounts.pending})`],
-          ] as const).map(([group, label]) => (
-            <Button key={group} size="sm" variant={recommendationGroup === group ? "default" : "outline"} onClick={() => {
-              setRecommendationGroup(group);
-              setSelectedApplicationIds([]);
-            }} className="text-xs">
-              {label}
-            </Button>
-          ))}
-          {selectedApplicationIds.length > 0 && (
-            <Button
-              size="sm"
-              disabled={!screeningResults?.screening_run_id || batchConfirmationMutation.isPending}
-              onClick={() => {
-                if (window.confirm(`Confirm the stored recommendations for ${selectedApplicationIds.length} selected application(s)? This records final recruiter decisions.`)) {
-                  batchConfirmationMutation.mutate();
-                }
-              }}
-              className="ml-auto text-xs"
-            >
-              {batchConfirmationMutation.isPending ? "Confirming…" : `Confirm ${selectedApplicationIds.length} recommendation${selectedApplicationIds.length === 1 ? "" : "s"}`}
-            </Button>
-          )}
-        </div>
-
-        {isLoadingApps ? (
-          <div className="py-24 flex justify-center">
-            <LoadingSpinner size="lg" text="Retrieving candidates and screening scores..." />
-          </div>
-        ) : applications.length === 0 ? (
-          <EmptyState
-            icon={Users}
-            title="No applicants yet"
-            description="No candidates have applied to this requisition yet. Share the job link or wait for submissions."
-          />
-        ) : (
-          <div className="bg-white rounded-xl border border-slate-200/80 shadow-sm overflow-hidden">
-            <Table>
-              <TableHeader className="bg-slate-50/80">
-                <TableRow>
-                  <TableHead className="w-10 text-center">
-                    <input
-                      type="checkbox"
-                      aria-label="Select all confirmable applications in this group"
-                      checked={confirmableVisibleIds.length > 0 && confirmableVisibleIds.every((id) => selectedApplicationIds.includes(id))}
-                      onChange={(event) => setSelectedApplicationIds(event.target.checked ? confirmableVisibleIds : [])}
-                    />
-                  </TableHead>
-                  <TableHead className="w-16 text-center">Rank</TableHead>
-                  <TableHead className="w-[30%]">Candidate</TableHead>
-                  <TableHead>Semantic relevance score</TableHead>
-                  <TableHead>Recommendation</TableHead>
-                  <TableHead>Assessment</TableHead>
-                  <TableHead>Strengths Preview</TableHead>
-                  <TableHead className="text-right">Deep Dive</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {visibleApplications.map((cand) => {
-                  const ranking = rankings.get(cand.application_id);
-                  const assessmentReport = ranking?.hr_report || cand.hr_report;
-                  const recommendationReason = ranking?.recommendation_reason || cand.recommendation_reason || ranking?.reconciliation?.reason || cand.reconciliation?.reason;
-                  const isConfirmable = cand.recommendation === "RECOMMENDED_SHORTLIST" || cand.recommendation === "RECOMMENDED_REJECT";
-                  return (
-                  <TableRow key={cand.application_id} className="hover:bg-slate-50/50">
-                    <TableCell className="text-center">
-                      <input
-                        type="checkbox"
-                        aria-label={`Select ${cand.candidate_name} for confirmation`}
-                        disabled={!isConfirmable}
-                        checked={selectedApplicationIds.includes(cand.application_id)}
-                        onChange={(event) => setSelectedApplicationIds((selected) => event.target.checked
-                          ? [...selected, cand.application_id]
-                          : selected.filter((id) => id !== cand.application_id))}
-                      />
-                    </TableCell>
-                    <TableCell className="text-center font-bold text-slate-700 text-sm">
-                      {ranking?.rerank_rank ?? "Not ranked"}
-                    </TableCell>
-                    <TableCell className="font-medium text-slate-900">
-                      <div>
-                        <div className="font-bold text-slate-900">{cand.candidate_name}</div>
-                        <div className="text-xs font-mono text-slate-400 mt-0.5">
-                          ID: {cand.candidate_id?.slice(0, 16)}...
-                        </div>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-slate-900 text-sm font-mono">
-                          {ranking?.rerank_score ?? "Not evaluated"}
-                        </span>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      {cand.recommendation === "RECOMMENDED_SHORTLIST" ? <Badge variant="success">Recommended shortlist</Badge>
-                        : cand.recommendation === "RECOMMENDED_REJECT" ? <Badge variant="secondary">Recommended rejection</Badge>
-                        : cand.review_status === "NEEDS_REVIEW" ? <Badge variant="warning">Needs review</Badge>
-                        : <Badge variant="secondary">Not available</Badge>}
-                    </TableCell>
-                    <TableCell>
-                      <span className="text-xs text-slate-600">
-                        {cand.phase4_status === "COMPLETED" ? "Completed"
-                          : cand.phase4_status === "AWAITING_RUBRIC_APPROVAL" ? "Awaiting rubric approval"
-                          : cand.phase4_status === "PAUSED_BUDGET" ? "Paused for budget"
-                          : cand.phase4_status === "RUNNING" || cand.phase4_status === "QUEUED" ? "In progress"
-                          : "Not started"}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-xs text-slate-600 max-w-xs truncate">
-                      {assessmentReport?.strengths?.length ? (
-                        <span>{assessmentReport.strengths.slice(0, 2).join(" • ")}</span>
-                      ) : assessmentReport?.gaps?.length ? (
-                        <span>{assessmentReport.gaps.slice(0, 2).join(" • ")}</span>
-                      ) : ranking?.explanation?.evidence_gaps?.length ? (
-                        <span>{ranking.explanation.evidence_gaps.slice(0, 2).join(" • ")}</span>
-                      ) : recommendationReason ? (
-                        <span title={recommendationReason}>{recommendationReason}</span>
-                      ) : (
-                        <span className="text-slate-400 italic">Assessment evidence not available</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Button
-                        size="sm"
-                        onClick={() =>
-                          navigate(`/recruiter/jobs/${jobId}/candidates/${cand.application_id}`)
-                        }
-                        className="bg-slate-900 hover:bg-indigo-600 text-white font-medium text-xs transition-colors"
-                      >
-                        Deep Dive
-                        <ArrowRight className="h-3 w-3 ml-1" />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
-        )}
-      </div>
-    </div>
-  );
+  return <div className="space-y-6">
+    <header className="flex flex-col gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end sm:justify-between"><div><h1 className="text-3xl font-semibold tracking-tight text-slate-900">AI Screening</h1><p className="mt-1 text-sm text-slate-500">Evidence-grounded assessment and candidate recommendations.</p></div><div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={refresh} disabled={applicationsQuery.isFetching || screeningResultsQuery.isFetching} aria-label="Refresh screening data"><RefreshCw className={`mr-1.5 h-4 w-4 ${applicationsQuery.isFetching || screeningResultsQuery.isFetching ? "animate-spin" : ""}`} />Refresh</Button><Button size="sm" onClick={() => { setShortlistInput(String(targetShortlist)); setRunDialogOpen(true); }} disabled={!canRun}><Sparkles className="mr-1.5 h-4 w-4" />Run AI screening</Button></div></header>
+    {!isAdmin && <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">You can review screening information, but an organization administrator must start or resume screening and confirm recommendations.</div>}
+    {screeningResultsQuery.isError && !latestResultMissing && <div className="flex items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"><span>Existing screening results could not be retrieved.</span><Button variant="outline" size="sm" onClick={() => void screeningResultsQuery.refetch()}>Try again</Button></div>}
+    <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Screening summary for the current application page"><Metric label="Assessed applications" value={`${groupCounts.assessed} / ${rows.length}`} detail="Current application page" tone="indigo" /><Metric label="Recommended shortlist" value={groupCounts.shortlist} detail="AI recommendations on this page" tone="emerald" /><Metric label="Recommended rejection" value={groupCounts.reject} detail="AI recommendations on this page" tone="slate" /><Metric label="Needs review" value={groupCounts.review} detail="Unresolved cases on this page" tone="amber" /></section>
+    <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-start sm:justify-between"><div><h2 className="text-base font-semibold text-slate-900">Screening execution</h2><p className="mt-1 text-xs text-slate-500">Latest run status. Phase 4 assessment remains independent from retrieval and ranking.</p></div><span className={`inline-flex w-fit rounded-md border px-2.5 py-1 text-xs font-semibold ${statusTone(result?.status || screeningStatus?.screening_run_status)}`}>{latestResultMissing ? "Not started" : assessmentLabel(result?.status || screeningStatus?.screening_run_status)}</span></div><div className="mt-2 grid xl:grid-cols-4"><LifecycleStep label="Resume indexing" status={screeningStatus?.total_applications === 0 ? "NOT_STARTED" : screeningStatus?.indexed_applications === screeningStatus?.total_applications ? "COMPLETED" : "PARTIAL"} detail={screeningStatus ? `${screeningStatus.indexed_applications} of ${screeningStatus.total_applications} applications indexed` : "Indexing count unavailable"} /><LifecycleStep label="Hybrid retrieval" status={result?.phase2_status || "NOT_STARTED"} detail={result ? "Latest screening run" : "No screening run yet"} /><LifecycleStep label="Semantic reranking" status={result?.phase3_status || "NOT_STARTED"} detail={result ? "Latest screening run" : "No screening run yet"} /><LifecycleStep label="Rubric assessment" status={result?.phase4_status || "NOT_STARTED"} detail={result?.phase4_status === "PAUSED_BUDGET" ? "Assessment is paused" : result ? "Independent assessment status" : "No assessment queued"} /></div><div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 border-t border-slate-100 pt-4 text-xs text-slate-500"><span>{result?.created_at ? `Latest run: ${formatDate(result.created_at)}` : "No screening run yet"}</span><span>Rubric: {screeningStatus?.rubric_status === "APPROVED" ? "Approved" : screeningStatus?.rubric_status || "Not configured"}</span><span>Target shortlist: {targetShortlist}</span>{canResumePhase4 && <Button variant="outline" size="sm" className="-my-1" disabled={!isAdmin || resumePhase4Mutation.isPending} onClick={() => resumePhase4Mutation.mutate()}>{resumePhase4Mutation.isPending ? "Queuing assessment…" : "Resume rubric assessment"}</Button>}</div></section>
+    <section className="space-y-4"><div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"><div><h2 className="text-lg font-semibold text-slate-900">Candidate recommendations</h2><p className="mt-1 text-sm text-slate-500">AI recommendations and confirmed recruiter decisions are shown separately.</p></div>{unresolvedReviewCount > 0 && <Link to={`/recruiter/jobs/${jobId}/review-queue`} className="inline-flex items-center text-sm font-medium text-amber-700 hover:text-amber-800">View unresolved review queue <ArrowRight className="ml-1 h-4 w-4" /></Link>}</div><div className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-2">{([ ["ALL", `All (${rows.length})`], ["RECOMMENDED_SHORTLIST", `Shortlist (${groupCounts.shortlist})`], ["RECOMMENDED_REJECT", `Rejection (${groupCounts.reject})`], ["NEEDS_REVIEW", `Needs review (${groupCounts.review})`], ["PENDING", `Assessment pending (${groupCounts.pending})`] ] as const).map(([value, label]) => <Button key={value} variant={filter === value ? "default" : "ghost"} size="sm" className="text-xs" onClick={() => changeFilter(value)}>{label}</Button>)}</div>
+      {selectedApplicationIds.length > 0 && <div className="flex flex-col gap-3 rounded-xl border border-indigo-200 bg-indigo-50 p-4 sm:flex-row sm:items-center sm:justify-between"><div><p className="text-sm font-semibold text-indigo-950">{selectedApplicationIds.length} candidate{selectedApplicationIds.length === 1 ? "" : "s"} selected for {selectedLabel}</p><p className="mt-1 text-xs text-indigo-800">Only visible, undecided candidates with completed Phase 4 assessments are selectable.</p></div><div className="flex gap-2"><Button variant="ghost" size="sm" onClick={() => setSelectedApplicationIds([])}>Clear selection</Button><Button size="sm" disabled={!isAdmin || batchMutation.isPending || !result?.screening_run_id} onClick={() => setConfirmationOpen(true)}><ClipboardCheck className="mr-1.5 h-4 w-4" />Confirm {selectedApplicationIds.length} {selectedLabel}</Button></div></div>}
+      {applicationsQuery.isError ? <EmptyState icon={AlertCircle} title="Unable to retrieve applications" description="No counts or recommendations are being inferred from this failed request." actionLabel="Try again" onAction={() => void applicationsQuery.refetch()} /> : applications.length === 0 ? <EmptyState icon={Users} title="No applications on this page" description={total ? "Use the pagination controls to view another page." : "Share the public posting when you are ready to receive applications."} /> : visibleRows.length === 0 ? <EmptyState icon={Users} title="No candidates match this filter" description="No loaded applications have this current recommendation or assessment state." /> : <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><Table className="min-w-[1040px]"><TableHeader className="bg-slate-50"><TableRow><TableHead className="w-12 text-center"><input type="checkbox" aria-label="Select all eligible visible candidates" disabled={!clearRecommendationFilter || selectableRows.length === 0} checked={selectableRows.length > 0 && selectableRows.every((row) => selectedApplicationIds.includes(row.application.application_id))} onChange={(event) => selectAllVisible(event.target.checked)} /></TableHead><TableHead>Rank</TableHead><TableHead>Candidate</TableHead><TableHead>Semantic relevance</TableHead><TableHead>Rubric score</TableHead><TableHead>AI recommendation</TableHead><TableHead>Final decision</TableHead><TableHead>Assessment</TableHead><TableHead className="text-right">Deep Dive</TableHead></TableRow></TableHeader><TableBody>{visibleRows.map((row) => <CandidateRow key={row.application.application_id} row={row} selected={selectedApplicationIds.includes(row.application.application_id)} selectionLocked={Boolean(selectedRecommendation && selectedRecommendation !== row.recommendation)} onToggle={toggleRow} onDeepDive={() => navigate(`/recruiter/jobs/${jobId}/candidates/${row.application.application_id}`)} />)}</TableBody></Table></div>}
+      {total > PAGE_SIZE && <div className="flex items-center justify-between text-sm text-slate-600"><span>Showing {skip + 1}–{Math.min(skip + applications.length, total)} of {total} applications</span><div className="flex gap-2"><Button variant="outline" size="sm" disabled={skip === 0} onClick={() => { setSkip(Math.max(0, skip - PAGE_SIZE)); setSelectedApplicationIds([]); }}>Previous</Button><span className="self-center text-xs">Page {page} of {lastPage}</span><Button variant="outline" size="sm" disabled={page >= lastPage} onClick={() => { setSkip(skip + PAGE_SIZE); setSelectedApplicationIds([]); }}>Next</Button></div></div>}
+    </section>
+    <Dialog open={runDialogOpen} onOpenChange={setRunDialogOpen}><DialogContent><DialogHeader><DialogTitle>Run AI screening?</DialogTitle><DialogDescription>Screening performs semantic retrieval and ranking, then independently queues rubric assessment when its prerequisites are satisfied. It does not finalize recruiter decisions.</DialogDescription></DialogHeader><div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm"><label htmlFor="screening-top-n" className="font-medium text-slate-800">Target shortlist (Top N)</label><Input id="screening-top-n" type="number" min={1} step={1} inputMode="numeric" value={shortlistInput} onChange={(event) => setShortlistInput(event.target.value)} /><p className="text-xs text-slate-600">Eligible indexed applications: {screeningStatus?.indexed_applications ?? "Unavailable"}</p><p className="text-xs text-slate-600">Rubric: {screeningStatus?.rubric_status === "APPROVED" ? "Approved" : screeningStatus?.rubric_status || "Not configured"}</p></div><DialogFooter><Button variant="outline" disabled={runMutation.isPending} onClick={() => setRunDialogOpen(false)}>Cancel</Button><Button disabled={runMutation.isPending || !Number.isInteger(Number(shortlistInput)) || Number(shortlistInput) < 1} onClick={() => runMutation.mutate()}>{runMutation.isPending ? <><Loader2 className="mr-1.5 h-4 w-4 animate-spin" />Queuing…</> : <><Play className="mr-1.5 h-4 w-4" />Run screening</>}</Button></DialogFooter></DialogContent></Dialog>
+    <Dialog open={confirmationOpen} onOpenChange={setConfirmationOpen}><DialogContent><DialogHeader><DialogTitle>Confirm {selectedApplicationIds.length} {selectedLabel}?</DialogTitle><DialogDescription>This records final recruiter decisions for the selected, currently visible applications. The server will preserve stale or already-confirmed decisions and report individual failures.</DialogDescription></DialogHeader><div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">Review each candidate’s evidence in Deep Dive before confirming. No unresolved review cases are included in this batch.</div><DialogFooter><Button variant="outline" disabled={batchMutation.isPending} onClick={() => setConfirmationOpen(false)}>Cancel</Button><Button disabled={batchMutation.isPending} onClick={() => batchMutation.mutate()}>{batchMutation.isPending ? "Confirming…" : `Confirm ${selectedApplicationIds.length} ${selectedLabel}`}</Button></DialogFooter></DialogContent></Dialog>
+  </div>;
 };
+
+function Metric({ label, value, detail, tone }: { label: string; value: string | number; detail: string; tone: "indigo" | "emerald" | "slate" | "amber" }) {
+  const colors = { indigo: "bg-indigo-500", emerald: "bg-emerald-500", slate: "bg-slate-500", amber: "bg-amber-500" };
+  return <article className="rounded-xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><div className="flex items-center justify-between"><p className="text-sm text-slate-500">{label}</p><span className={`h-2.5 w-2.5 rounded-full ${colors[tone]}`} /></div><p className="mt-3 text-3xl font-semibold tracking-tight text-slate-900">{value}</p><p className="mt-1 text-xs text-slate-500">{detail}</p></article>;
+}
+function CandidateRow({ row, selected, selectionLocked, onToggle, onDeepDive }: { row: ScreeningRow; selected: boolean; selectionLocked: boolean; onToggle: (row: ScreeningRow, checked: boolean) => void; onDeepDive: () => void }) {
+  const report = row.screeningCandidate?.hr_report || row.application.hr_report;
+  const evidence = report?.strengths?.[0] || report?.gaps?.[0] || row.recommendationReason;
+  const selectable = isConfirmable(row) && !selectionLocked;
+  return <TableRow className="hover:bg-slate-50/70"><TableCell className="text-center"><input type="checkbox" aria-label={`Select ${row.application.candidate_name} for confirmation`} disabled={!selectable} checked={selected} onChange={(event) => onToggle(row, event.target.checked)} /></TableCell><TableCell className="font-medium tabular-nums text-slate-700">{row.rank ?? <span className="text-slate-400">—</span>}</TableCell><TableCell><p className="font-medium text-slate-900">{row.application.candidate_name}</p>{evidence && <p className="mt-1 max-w-56 truncate text-xs text-slate-500" title={evidence}>{evidence}</p>}</TableCell><TableCell className="font-mono text-sm tabular-nums text-slate-700">{row.semanticScore == null ? <span className="font-sans text-slate-400">Not ranked</span> : row.semanticScore.toFixed(3)}</TableCell><TableCell className="font-medium tabular-nums text-slate-800">{row.assessmentScore == null ? <span className="font-normal text-slate-400">Not assessed</span> : `${row.assessmentScore}/100`}</TableCell><TableCell>{recommendationBadge(row.recommendation)}</TableCell><TableCell>{decisionBadge(row.application.decision)}</TableCell><TableCell><span className={`inline-flex rounded-md border px-2 py-1 text-xs font-medium ${statusTone(row.assessmentStatus)}`}>{assessmentLabel(row.assessmentStatus)}</span></TableCell><TableCell className="text-right"><Button variant="outline" size="sm" onClick={onDeepDive}>Deep Dive <ArrowRight className="ml-1 h-3.5 w-3.5" /></Button></TableCell></TableRow>;
+}
