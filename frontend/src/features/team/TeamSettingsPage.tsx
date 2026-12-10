@@ -1,327 +1,64 @@
 import React, { useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import {
-  Building2,
-  Users,
-  Shield,
-  UserPlus,
-  Trash2,
-  Copy,
-  Check,
-  AlertCircle,
-  RefreshCw,
-  KeyRound,
-} from "lucide-react";
-import { recruiterApi } from "../../lib/api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
+import { AlertCircle, Building2, Copy, RefreshCw, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
+import { getRecruiterTenantId, recruiterApi } from "../../lib/api";
 import { useAuth } from "../auth/AuthContext";
+import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
-import { Badge } from "../../components/ui/badge";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui/table";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../components/ui/dialog";
-import { LoadingSpinner } from "../../components/shared/LoadingSpinner";
 import { EmptyState } from "../../components/shared/EmptyState";
+import { LoadingSpinner } from "../../components/shared/LoadingSpinner";
 import { useToast } from "../../components/ui/toast";
 import { formatDate } from "../../lib/utils";
 import type { TenantMember } from "../../types";
+import { abbreviatedIdentifier, activeJobCount, administratorCount, memberLabel } from "./teamSettingsData";
 
 export const TeamSettingsPage: React.FC = () => {
-  const { recruiterUser } = useAuth();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const { recruiterUser, logoutRecruiter } = useAuth();
+  const [addOpen, setAddOpen] = useState(false);
+  const [removeTarget, setRemoveTarget] = useState<TenantMember | null>(null);
+  const [userSub, setUserSub] = useState("");
+  const [role, setRole] = useState<"ADMIN" | "MEMBER">("MEMBER");
+  const [copied, setCopied] = useState(false);
+  const profileQuery = useQuery({ queryKey: ["recruiter-profile"], queryFn: recruiterApi.getProfile, retry: false });
+  const tenantQuery = useQuery({ queryKey: ["current-recruiter-tenant"], queryFn: getRecruiterTenantId, retry: false });
+  const profile = profileQuery.data;
+  const tenantId = tenantQuery.data;
+  const membership = profile?.tenants.find((tenant) => tenant.tenant_id === tenantId);
+  const membersQuery = useQuery({ queryKey: ["team-members", tenantId], queryFn: recruiterApi.getTeamMembers, enabled: Boolean(tenantId), retry: false });
+  const jobsQuery = useQuery({ queryKey: ["recruiter-jobs", tenantId], queryFn: recruiterApi.getJobs, enabled: Boolean(tenantId), retry: false });
+  const members = membersQuery.data ?? [];
+  const jobs = jobsQuery.data ?? [];
+  const adminCount = administratorCount(members);
+  const currentUserSub = recruiterUser?.sub || profile?.user_sub;
+  const isAdmin = membership?.role === "ADMIN";
+  const accountUsername = profile?.username && profile.username !== profile.user_sub ? profile.username : recruiterUser?.name;
+  const accountLabel = accountUsername ? "Username" : "User identifier";
+  const accountValue = accountUsername || profile?.user_sub || "Not provided";
+  const addMemberMutation = useMutation({ mutationFn: () => recruiterApi.addTeamMember(userSub.trim(), role), onSuccess: () => { toast({ title: "Member added", description: "The user now has access to this organization.", variant: "success" }); setAddOpen(false); setUserSub(""); setRole("MEMBER"); queryClient.invalidateQueries({ queryKey: ["team-members", tenantId] }); }, onError: (error: Error) => toast({ title: "Unable to add member", description: error.message || "The membership could not be created.", variant: "destructive" }) });
+  const removeMemberMutation = useMutation({ mutationFn: (target: TenantMember) => recruiterApi.removeTeamMember(target.user_sub), onSuccess: (_, target) => { toast({ title: "Access removed", description: `${memberLabel(target.user_sub, target.user_sub === currentUserSub)} no longer has access to this organization.`, variant: "success" }); setRemoveTarget(null); queryClient.invalidateQueries({ queryKey: ["team-members", tenantId] }); }, onError: (error: Error) => toast({ title: "Unable to remove access", description: error.message || "The server did not revoke this membership.", variant: "destructive" }) });
+  const copyCurrentId = async () => { if (!currentUserSub || !navigator.clipboard) return; try { await navigator.clipboard.writeText(currentUserSub); setCopied(true); toast({ title: "Identifier copied", description: "Your Cognito user identifier was copied." }); window.setTimeout(() => setCopied(false), 1800); } catch { toast({ title: "Copy unavailable", description: "Your browser did not permit copying this identifier.", variant: "destructive" }); } };
+  const refresh = () => { void profileQuery.refetch(); void tenantQuery.refetch(); void membersQuery.refetch(); void jobsQuery.refetch(); };
+  const profileUnavailable = tenantQuery.isError || profileQuery.isError || !tenantId || !membership;
 
-  const [isAddOpen, setIsAddOpen] = useState(false);
-  const [newUserSub, setNewUserSub] = useState("");
-  const [newRole, setNewRole] = useState<"ADMIN" | "MEMBER">("MEMBER");
-  const [copiedId, setCopiedId] = useState(false);
-
-  const { data: profile } = useQuery({
-    queryKey: ["recruiter-profile"],
-    queryFn: () => recruiterApi.getProfile(),
-  });
-
-  const {
-    data: members = [],
-    isLoading,
-    isError,
-    refetch,
-    isFetching,
-  } = useQuery({
-    queryKey: ["team-members"],
-    queryFn: () => recruiterApi.getTeamMembers(),
-  });
-
-  const addMemberMutation = useMutation({
-    mutationFn: () => recruiterApi.addTeamMember(newUserSub.trim(), newRole),
-    onSuccess: () => {
-      toast({ title: "Member Added", description: "Team member has been assigned to this workspace." });
-      setIsAddOpen(false);
-      setNewUserSub("");
-      queryClient.invalidateQueries({ queryKey: ["team-members"] });
-    },
-    onError: (err: any) => {
-      toast({
-        title: "Could Not Add Member",
-        description: err.message || "Failed to add member to tenant.",
-        variant: "destructive",
-      });
-    },
-  });
-
-  const removeMemberMutation = useMutation({
-    mutationFn: (userSub: string) => recruiterApi.removeTeamMember(userSub),
-    onSuccess: () => {
-      toast({ title: "Member Removed", description: "Access has been revoked." });
-      queryClient.invalidateQueries({ queryKey: ["team-members"] });
-    },
-    onError: (err: any) => {
-      toast({
-        title: "Revocation Failed",
-        description: err.message || "Failed to remove member.",
-        variant: "destructive",
-      });
-    },
-  });
-
-  const handleCopySub = () => {
-    if (recruiterUser?.sub && navigator.clipboard) {
-      navigator.clipboard.writeText(recruiterUser.sub);
-      setCopiedId(true);
-      setTimeout(() => setCopiedId(false), 2000);
-      toast({ title: "Copied", description: "Cognito sub copied to clipboard." });
-    }
-  };
-
-  const adminCount = members.filter((m) => m.role === "ADMIN").length;
-
-  return (
-    <div className="max-w-4xl mx-auto space-y-8">
-      {/* Header */}
-      <div>
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-          Workspace Settings & Team Access
-        </h1>
-        <p className="text-sm text-slate-500 mt-1">
-          Manage tenant membership, recruiter credentials, and security permissions.
-        </p>
-      </div>
-
-      {/* Recruiter Identity Card */}
-      <Card className="border-slate-200/80 shadow-sm">
-        <CardHeader className="border-b border-slate-100 bg-slate-50/50 pb-4">
-          <div className="flex items-center gap-2">
-            <KeyRound className="h-5 w-5 text-indigo-600" />
-            <CardTitle className="text-base font-bold text-slate-900">
-              Authenticated Recruiter Identity
-            </CardTitle>
-          </div>
-          <CardDescription className="text-xs text-slate-500">
-            Current session claims validated by Amazon Cognito User Pool authorizer
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="p-6 space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
-            <div>
-              <span className="text-xs font-semibold text-slate-500 block">Email Address</span>
-              <span className="font-medium text-slate-800">{recruiterUser?.email || "Unknown"}</span>
-            </div>
-            <div>
-              <span className="text-xs font-semibold text-slate-500 block">Cognito Subject (sub)</span>
-              <div className="flex items-center gap-2">
-                <span className="font-mono text-xs text-slate-800 bg-slate-100 px-2 py-0.5 rounded truncate">
-                  {recruiterUser?.sub}
-                </span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={handleCopySub}
-                  className="h-7 px-2 text-slate-500 hover:text-slate-900"
-                >
-                  {copiedId ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                </Button>
-              </div>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Team Members Management */}
-      <div className="space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-bold text-slate-900">Workspace Members ({members.length})</h2>
-            <p className="text-xs text-slate-500">
-              Users authorized to review applicants and approve rubrics for this organization.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => refetch()}
-              disabled={isFetching}
-              className="text-xs text-slate-600"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 mr-1 ${isFetching ? "animate-spin" : ""}`} />
-              Refresh
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => setIsAddOpen(true)}
-              className="bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs shadow-sm"
-            >
-              <UserPlus className="h-3.5 w-3.5 mr-1.5" />
-              Add Member
-            </Button>
-          </div>
-        </div>
-
-        {isLoading ? (
-          <div className="py-20 flex justify-center">
-            <LoadingSpinner size="lg" text="Retrieving tenant members..." />
-          </div>
-        ) : isError ? (
-          <EmptyState
-            title="Could not load team members"
-            description="Failed to communicate with tenant membership endpoint."
-            actionLabel="Try Again"
-            onAction={() => refetch()}
-          />
-        ) : members.length === 0 ? (
-          <EmptyState
-            icon={Users}
-            title="No additional team members"
-            description="Invite colleagues using their verified Cognito User Sub."
-            actionLabel="Add First Member"
-            onAction={() => setIsAddOpen(true)}
-          />
-        ) : (
-          <div className="bg-white rounded-xl border border-slate-200/80 shadow-sm overflow-hidden">
-            <Table>
-              <TableHeader className="bg-slate-50/80">
-                <TableRow>
-                  <TableHead className="w-[45%]">Cognito User Sub</TableHead>
-                  <TableHead>Role</TableHead>
-                  <TableHead>Added On</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {members.map((mem) => {
-                  const isCurrent = mem.user_sub === recruiterUser?.sub;
-                  const isLastAdmin = mem.role === "ADMIN" && adminCount <= 1;
-
-                  return (
-                    <TableRow key={mem.user_sub} className="hover:bg-slate-50/50">
-                      <TableCell className="font-mono text-xs text-slate-800">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate max-w-xs">{mem.user_sub}</span>
-                          {isCurrent && (
-                            <Badge variant="outline" className="text-[10px] text-indigo-700 bg-indigo-50 border-indigo-200">
-                              You
-                            </Badge>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={mem.role === "ADMIN" ? "success" : "secondary"}>
-                          {mem.role}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-xs text-slate-500">
-                        {mem.created_at ? formatDate(mem.created_at) : "Active"}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={isLastAdmin || removeMemberMutation.isPending}
-                          onClick={() => {
-                            if (window.confirm(`Revoke tenant membership for ${mem.user_sub}?`)) {
-                              removeMemberMutation.mutate(mem.user_sub);
-                            }
-                          }}
-                          className="h-8 text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-50"
-                          title={isLastAdmin ? "Cannot remove last remaining organization administrator." : "Remove member"}
-                        >
-                          <Trash2 className="h-3.5 w-3.5 mr-1" />
-                          Remove
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
-        )}
-      </div>
-
-      {/* Add Member Dialog */}
-      <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Add Team Member</DialogTitle>
-            <DialogDescription>
-              Grant an authenticated Cognito user access to this recruiter workspace.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="newUserSub" className="text-xs font-semibold text-slate-700">
-                Cognito User Sub
-              </Label>
-              <Input
-                id="newUserSub"
-                placeholder="e.g. 544a0e91-7299-4d69-a1b7-..."
-                value={newUserSub}
-                onChange={(e) => setNewUserSub(e.target.value)}
-                className="font-mono text-xs"
-              />
-              <span className="text-[11px] text-slate-500">
-                The target user must have an active Cognito account in the user pool.
-              </span>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="newRole" className="text-xs font-semibold text-slate-700">
-                Permission Role
-              </Label>
-              <select
-                id="newRole"
-                value={newRole}
-                onChange={(e) => setNewRole(e.target.value as "ADMIN" | "MEMBER")}
-                className="w-full h-10 px-3 rounded-md border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              >
-                <option value="MEMBER">MEMBER (Can view candidates, jobs, and run screening)</option>
-                <option value="ADMIN">ADMIN (Full access including team management)</option>
-              </select>
-            </div>
-          </div>
-
-          <DialogFooter className="gap-2 sm:gap-0">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setIsAddOpen(false)}
-              disabled={addMemberMutation.isPending}
-            >
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => addMemberMutation.mutate()}
-              disabled={!newUserSub.trim() || addMemberMutation.isPending}
-              className="bg-indigo-600 hover:bg-indigo-500 text-white"
-            >
-              {addMemberMutation.isPending ? "Adding..." : "Add to Organization"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </div>
-  );
+  if (profileQuery.isLoading || tenantQuery.isLoading) return <div className="flex min-h-[55vh] items-center justify-center"><LoadingSpinner size="lg" text="Loading organization settings…" /></div>;
+  if (profileUnavailable) return <EmptyState icon={AlertCircle} title="No organization membership available" description="We could not resolve a recruiter organization for this signed-in account. No organization has been created automatically." actionLabel="Open organization onboarding" onAction={() => navigate("/recruiter/onboarding")} />;
+  return <div className="space-y-5">
+    <header className="flex flex-col gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end sm:justify-between"><div><h1 className="text-3xl font-semibold tracking-tight text-slate-900">Organization settings</h1><p className="mt-1 text-sm text-slate-500">Manage your recruitment workspace and team access.</p></div><Button variant="outline" size="sm" onClick={refresh} disabled={membersQuery.isFetching || jobsQuery.isFetching}><RefreshCw className={`mr-1.5 h-4 w-4 ${membersQuery.isFetching || jobsQuery.isFetching ? "animate-spin" : ""}`} />Refresh</Button></header>
+    <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"><div className="flex items-center gap-4"><span className="grid h-14 w-14 place-items-center rounded-xl bg-indigo-50 text-base font-semibold text-indigo-700"><Building2 className="h-6 w-6" /></span><div><h2 className="text-xl font-semibold text-slate-900">{membership.name}</h2><p className="mt-1 text-sm text-slate-500">Current recruitment workspace</p><Badge variant={isAdmin ? "success" : "secondary"} className="mt-2">{isAdmin ? "Administrator" : "Member"}</Badge></div></div><div className="text-sm text-slate-600 sm:text-right"><p className="font-medium text-slate-800">Current workspace</p><p className="mt-1">Your current membership is active.</p></div></div></section>
+    <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3"><Metric label="Team members" value={membersQuery.isError ? "Unavailable" : members.length} detail="Current organization membership" tone="indigo" /><Metric label="Administrators" value={membersQuery.isError ? "Unavailable" : adminCount} detail="Members with organization management access" tone="emerald" /><Metric label="Active job openings" value={jobsQuery.isError ? "Unavailable" : activeJobCount(jobs)} detail="Open or active jobs in this workspace" tone="amber" /></section>
+    <section className="rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><div className="flex flex-col gap-3 border-b border-slate-100 p-5 sm:flex-row sm:items-center sm:justify-between"><div><h2 className="text-base font-semibold text-slate-900">Team members</h2><p className="mt-1 text-sm text-slate-500">Manage access to this recruitment organization.</p></div>{isAdmin && <Button size="sm" onClick={() => setAddOpen(true)}><UserPlus className="mr-1.5 h-4 w-4" />Add member</Button>}</div>{membersQuery.isLoading ? <div className="flex h-48 items-center justify-center"><LoadingSpinner text="Loading organization members…" /></div> : membersQuery.isError ? <EmptyState icon={AlertCircle} title="Unable to load team members" description="The membership request failed. No member count is being inferred." actionLabel="Try again" onAction={() => void membersQuery.refetch()} /> : members.length === 0 ? <EmptyState icon={Users} title="No organization members found" description="The current membership list is empty. You can add an existing Cognito user by identifier if you are an administrator." actionLabel={isAdmin ? "Add member" : undefined} onAction={isAdmin ? () => setAddOpen(true) : undefined} /> : <div className="overflow-x-auto"><Table className="min-w-[720px]"><TableHeader className="bg-slate-50"><TableRow><TableHead>Member</TableHead><TableHead>Role</TableHead><TableHead>Membership</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader><TableBody>{members.map((member) => { const isCurrent = member.user_sub === currentUserSub; const soleAdmin = member.role === "ADMIN" && adminCount <= 1; return <TableRow key={member.user_sub}><TableCell><p className="font-medium text-slate-900">{memberLabel(member.user_sub, isCurrent)}</p><p className="mt-1 font-mono text-xs text-slate-500" title={member.user_sub}>User ID: {abbreviatedIdentifier(member.user_sub)}</p></TableCell><TableCell><Badge variant={member.role === "ADMIN" ? "success" : "secondary"}>{member.role === "ADMIN" ? "Administrator" : "Member"}</Badge></TableCell><TableCell className="text-sm text-slate-600">{isCurrent ? "Your membership" : member.created_at ? `Added ${formatDate(member.created_at)}` : "Active membership"}</TableCell><TableCell className="text-right">{isCurrent ? <span className="text-xs text-slate-500">Current user</span> : isAdmin ? <Button variant="ghost" size="sm" disabled={soleAdmin || removeMemberMutation.isPending} title={soleAdmin ? "The sole administrator cannot be removed." : "Remove organization access"} className="text-rose-700 hover:bg-rose-50 hover:text-rose-800" onClick={() => setRemoveTarget(member)}><Trash2 className="mr-1.5 h-3.5 w-3.5" />Remove access</Button> : <span className="text-xs text-slate-400">Administrator required</span>}</TableCell></TableRow>; })}</TableBody></Table></div>}</section>
+    <section className="grid gap-5 lg:grid-cols-2"><article className="rounded-xl border border-slate-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><div className="flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-indigo-600" /><h2 className="text-base font-semibold text-slate-900">Roles and permissions</h2></div><dl className="mt-4 space-y-4 text-sm"><div className="grid grid-cols-[100px_1fr] gap-3"><dt className="font-medium text-indigo-700">Administrator</dt><dd className="text-slate-600">Can manage organization memberships. Existing job, rubric, screening, and decision actions are still authorized individually by the backend.</dd></div><div className="grid grid-cols-[100px_1fr] gap-3"><dt className="font-medium text-slate-700">Member</dt><dd className="text-slate-600">Can access organization jobs, applications, screening results, and recruiter reports where the backend authorizes access. Cannot manage memberships.</dd></div></dl></article><article className="rounded-xl border border-slate-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><h2 className="text-base font-semibold text-slate-900">Your account</h2><dl className="mt-4 space-y-3 text-sm"><div><dt className="text-xs text-slate-500">{accountLabel}</dt><dd className="mt-1 font-medium text-slate-800">{accountValue}</dd></div><div><dt className="text-xs text-slate-500">Email</dt><dd className="mt-1 font-medium text-slate-800">{profile?.email || "Not provided"}</dd></div><div><dt className="text-xs text-slate-500">Organization role</dt><dd className="mt-1 font-medium text-slate-800">{isAdmin ? "Administrator" : "Member"}</dd></div></dl><div className="mt-5 flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => void copyCurrentId()} disabled={!currentUserSub}><Copy className="mr-1.5 h-3.5 w-3.5" />{copied ? "Identifier copied" : "Copy user identifier"}</Button><Button variant="ghost" size="sm" onClick={logoutRecruiter}>Sign out</Button></div></article></section>
+    <Dialog open={addOpen} onOpenChange={setAddOpen}><DialogContent><DialogHeader><DialogTitle>Add organization member</DialogTitle><DialogDescription>Enter the existing Cognito user identifier for the person who needs organization access. This does not send an email invitation or create a Cognito account.</DialogDescription></DialogHeader><div className="space-y-4"><div><Label htmlFor="team-user-sub">Cognito user identifier</Label><Input id="team-user-sub" className="mt-2 font-mono text-sm" value={userSub} onChange={(event) => setUserSub(event.target.value)} placeholder="Existing Cognito user sub" /></div><div><Label htmlFor="team-role">Organization role</Label><select id="team-role" value={role} onChange={(event) => setRole(event.target.value as "ADMIN" | "MEMBER")} className="mt-2 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"><option value="MEMBER">Member</option><option value="ADMIN">Administrator</option></select></div></div><DialogFooter><Button variant="outline" disabled={addMemberMutation.isPending} onClick={() => setAddOpen(false)}>Cancel</Button><Button disabled={!userSub.trim() || addMemberMutation.isPending} onClick={() => addMemberMutation.mutate()}>{addMemberMutation.isPending ? "Adding…" : "Add member"}</Button></DialogFooter></DialogContent></Dialog>
+    <Dialog open={Boolean(removeTarget)} onOpenChange={(open) => { if (!open) setRemoveTarget(null); }}><DialogContent><DialogHeader><DialogTitle>Remove organization access?</DialogTitle><DialogDescription>{removeTarget ? `This revokes ${memberLabel(removeTarget.user_sub, false)}’s access to ${membership.name}. Their Cognito account will not be deleted.` : ""}</DialogDescription></DialogHeader><p className="text-sm text-slate-600">The backend will continue to enforce administrator permissions and sole-administrator protection.</p><DialogFooter><Button variant="outline" disabled={removeMemberMutation.isPending} onClick={() => setRemoveTarget(null)}>Cancel</Button><Button variant="destructive" disabled={removeMemberMutation.isPending || !removeTarget} onClick={() => removeTarget && removeMemberMutation.mutate(removeTarget)}>{removeMemberMutation.isPending ? "Removing…" : "Remove access"}</Button></DialogFooter></DialogContent></Dialog>
+  </div>;
 };
+
+function Metric({ label, value, detail, tone }: { label: string; value: string | number; detail: string; tone: "indigo" | "emerald" | "amber" }) { const colors = { indigo: "bg-indigo-500", emerald: "bg-emerald-500", amber: "bg-amber-500" }; return <article className="rounded-xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><div className="flex items-center justify-between"><p className="text-sm text-slate-500">{label}</p><span className={`h-2.5 w-2.5 rounded-full ${colors[tone]}`} /></div><p className="mt-3 text-3xl font-semibold tracking-tight text-slate-900">{value}</p><p className="mt-1 text-xs text-slate-500">{detail}</p></article>; }

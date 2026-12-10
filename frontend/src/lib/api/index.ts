@@ -105,13 +105,17 @@ export async function getRecruiterTenantId(): Promise<string> {
 // ---------------- Public Marketplace APIs ----------------
 
 export const marketplaceApi = {
-  getPublicJobs: (query?: string) => {
-    const qParam = query ? `?q=${encodeURIComponent(query)}` : "";
-    return apiFetch<{ jobs: PublicJob[]; total: number; limit: number; skip: number }>(`/jobs${qParam}`, {}, "public").then((res) => res.jobs);
+  getPublicJobs: (query = "", page: { limit?: number; skip?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (query.trim()) params.set("q", query.trim());
+    if (page.limit !== undefined) params.set("limit", String(page.limit));
+    if (page.skip !== undefined) params.set("skip", String(page.skip));
+    const suffix = params.size ? `?${params.toString()}` : "";
+    return apiFetch<{ jobs: PublicJob[]; total: number; limit: number; skip: number }>(`/jobs${suffix}`, {}, "public");
   },
 
   getPublicJob: (jobId: string) => {
-    return apiFetch<Job>(`/jobs/${jobId}`, {}, "public");
+    return apiFetch<PublicJob>(`/jobs/${jobId}`, {}, "public");
   },
 
   submitApplication: (
@@ -137,12 +141,12 @@ export const marketplaceApi = {
 // ---------------- Candidate Portal APIs ----------------
 
 export const candidateApi = {
-  getMyApplications: () => {
-    return apiFetch<CandidateApplicationList>(
-      "/candidate/applications",
-      {},
-      "candidate"
-    ).then((res) => res.applications);
+  getMyApplications: (page: { limit?: number; skip?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (page.limit !== undefined) params.set("limit", String(page.limit));
+    if (page.skip !== undefined) params.set("skip", String(page.skip));
+    const suffix = params.size ? `?${params.toString()}` : "";
+    return apiFetch<CandidateApplicationList>(`/candidate/applications${suffix}`, {}, "candidate");
   },
 
   getOwnedApplication: (applicationId: string) =>

@@ -10,6 +10,7 @@ import { Badge } from "../../components/ui/badge";
 import { useToast } from "../../components/ui/toast";
 import { recruiterApi } from "../../lib/api";
 import { RecruitAILogo } from "../../components/shared/RecruitAILogo";
+import { authenticationErrorMessage, safeInternalDestination } from "./authRedirects";
 
 export const RecruiterLoginPage: React.FC = () => {
   const { loginRecruiter } = useAuth();
@@ -22,7 +23,7 @@ export const RecruiterLoginPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
-  const from = (location.state as any)?.from?.pathname || "/recruiter/dashboard";
+  const from = safeInternalDestination((location.state as { from?: unknown } | null)?.from, "/recruiter/dashboard");
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -41,7 +42,7 @@ export const RecruiterLoginPage: React.FC = () => {
     } catch (err: any) {
       toast({
         title: "Recruiter Sign In Failed",
-        description: err.message || "Invalid credentials. Please verify your email and password.",
+        description: authenticationErrorMessage(err, "We could not sign you in. Try again."),
         variant: "destructive",
       });
     } finally {
@@ -67,7 +68,7 @@ export const RecruiterLoginPage: React.FC = () => {
               Recruiter
             </Badge>
           </div>
-          <p className="text-sm text-muted-foreground">Sign in to your recruiter workspace.</p>
+          <p className="text-sm text-muted-foreground">Sign in to your recruitment workspace.</p>
         </div>
 
         {/* Login Card */}
@@ -81,14 +82,14 @@ export const RecruiterLoginPage: React.FC = () => {
             <CardContent className="space-y-4 pt-6">
               <div className="space-y-1.5">
                 <Label htmlFor="recruiter-email" className="text-xs">
-                  Work Email Address
+                  Email address
                 </Label>
                 <div className="relative">
                   <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
                   <Input
                     id="recruiter-email"
                     type="email"
-                    placeholder="recruiter@company.com"
+                    placeholder="name@company.com"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     required
@@ -136,10 +137,7 @@ export const RecruiterLoginPage: React.FC = () => {
                 <span>Access is limited to your organization.</span>
               </div>
               <div className="border-t w-full pt-3 text-center">
-                <span>Looking for open jobs? </span>
-                <Link to="/jobs" className="text-primary hover:underline font-medium">
-                  Go to Candidate Job Portal →
-                </Link>
+                <span>Looking for open jobs? </span><Link to="/jobs" className="text-primary hover:underline font-medium">Browse the marketplace</Link><span> or </span><Link to="/candidate/login" className="text-primary hover:underline font-medium">candidate sign in</Link>
               </div>
             </CardFooter>
           </form>

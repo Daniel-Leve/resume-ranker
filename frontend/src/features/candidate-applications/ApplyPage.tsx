@@ -1,391 +1,120 @@
-import React, { useState, useRef } from "react";
-import { useParams, useNavigate, Link } from "react-router-dom";
+import React, { useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Upload, FileText, CheckCircle2, AlertCircle, ArrowLeft, ArrowRight, Copy, Check } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowRight, CheckCircle2, FileText, Loader2, Upload, X } from "lucide-react";
 import { marketplaceApi } from "../../lib/api";
-import { useAuth } from "../auth/AuthContext";
+import type { ApplicationCreated } from "../../types";
 import { Button } from "../../components/ui/button";
-import { Badge } from "../../components/ui/badge";
+import { EmptyState } from "../../components/shared/EmptyState";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "../../components/ui/card";
 import { LoadingSpinner } from "../../components/shared/LoadingSpinner";
-import { EmptyState } from "../../components/shared/EmptyState";
 import { useToast } from "../../components/ui/toast";
+import { useAuth } from "../auth/AuthContext";
+import { formatFileSize, isJobAcceptingApplications, isPdfFile } from "./applicationSubmissionData";
+
+type SubmissionStep = "idle" | "creating" | "uploading" | "upload_failed" | "success";
 
 export const ApplyPage: React.FC = () => {
   const { jobId } = useParams<{ jobId: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();
   const { candidateUser } = useAuth();
-
-  const [name, setName] = useState(candidateUser?.name || "");
-  const [email, setEmail] = useState(candidateUser?.email || "");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [candidateName, setCandidateName] = useState(candidateUser?.name || "");
   const [file, setFile] = useState<File | null>(null);
-  const [dragActive, setDragActive] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [uploadStep, setUploadStep] = useState<"idle" | "creating" | "uploading_s3" | "success">("idle");
-  const [submissionResult, setSubmissionResult] = useState<{
-    application_id: string;
-    candidate_access_token: string;
-  } | null>(null);
-  const [copiedToken, setCopiedToken] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [step, setStep] = useState<SubmissionStep>("idle");
+  const [createdApplication, setCreatedApplication] = useState<ApplicationCreated | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const jobQuery = useQuery({ queryKey: ["public-job", jobId], queryFn: () => marketplaceApi.getPublicJob(jobId!), enabled: Boolean(jobId) });
+  const job = jobQuery.data;
+  const acceptingApplications = isJobAcceptingApplications(job?.status);
+  const isSubmitting = step === "creating" || step === "uploading";
 
-  const { data: job, isLoading: isLoadingJob } = useQuery({
-    queryKey: ["public-job", jobId],
-    queryFn: () => marketplaceApi.getPublicJob(jobId!),
-    enabled: Boolean(jobId),
-  });
-
-  const handleDrag = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.type === "dragenter" || e.type === "dragover") {
-      setDragActive(true);
-    } else if (e.type === "dragleave") {
-      setDragActive(false);
-    }
-  };
-
-  const validateAndSetFile = (selectedFile: File) => {
-    if (selectedFile.type !== "application/pdf") {
-      toast({
-        title: "Invalid File Type",
-        description: "Please upload your resume in PDF format.",
-        variant: "destructive",
-      });
+  const selectFile = (nextFile?: File) => {
+    if (!nextFile) return;
+    if (!isPdfFile(nextFile)) {
+      setFile(null);
+      setFileError("Choose a PDF resume to continue.");
       return;
     }
-    if (selectedFile.size > 10 * 1024 * 1024) {
-      toast({
-        title: "File Too Large",
-        description: "PDF file size must be less than 10MB.",
-        variant: "destructive",
-      });
-      return;
-    }
-    setFile(selectedFile);
+    setFile(nextFile);
+    setFileError(null);
   };
 
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDragActive(false);
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      validateAndSetFile(e.dataTransfer.files[0]);
-    }
+  const handleDrop = (event: React.DragEvent<HTMLLabelElement>) => {
+    event.preventDefault();
+    if (!isSubmitting) selectFile(event.dataTransfer.files.item(0) || undefined);
   };
 
-  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      validateAndSetFile(e.target.files[0]);
-    }
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) {
-      toast({ title: "Name Required", description: "Please enter your full name.", variant: "destructive" });
-      return;
-    }
-    if (!file) {
-      toast({ title: "Resume Required", description: "Please attach your PDF resume.", variant: "destructive" });
-      return;
-    }
-    if (!jobId) return;
-
+  const uploadResume = async (application: ApplicationCreated, resume: File) => {
+    setStep("uploading");
+    setUploadError(null);
     try {
-      setIsSubmitting(true);
-      setUploadStep("creating");
-
-      // 1. Submit application to get presigned upload URL
-      const appResult = await marketplaceApi.submitApplication(jobId, {
-        candidate_name: name.trim(),
-        email: email.trim() || undefined,
-      });
-
-      // 2. Direct upload resume PDF to S3
-      setUploadStep("uploading_s3");
-      await marketplaceApi.uploadPdfToS3(appResult.upload_url, file);
-
-      setSubmissionResult({
-        application_id: appResult.application_id,
-        candidate_access_token: appResult.candidate_access_token,
-      });
-      setUploadStep("success");
-      toast({
-        title: "Application Submitted!",
-        description: "Your resume was securely uploaded for AI screening.",
-        variant: "default",
-      });
-    } catch (err: any) {
-      setUploadStep("idle");
-      toast({
-        title: "Submission Failed",
-        description: err.message || "An error occurred while uploading your resume.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsSubmitting(false);
+      await marketplaceApi.uploadPdfToS3(application.upload_url, resume);
+      setStep("success");
+      toast({ title: "Application submitted", description: "Your application record was created and your PDF resume was uploaded.", variant: "success" });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "The PDF upload could not be completed.";
+      setUploadError(message);
+      setStep("upload_failed");
+      toast({ title: "Resume upload failed", description: "Your application record was preserved. You can retry this upload while its secure link remains valid.", variant: "destructive" });
     }
   };
 
-  const handleCopyToken = () => {
-    if (submissionResult?.candidate_access_token && navigator.clipboard) {
-      navigator.clipboard.writeText(submissionResult.candidate_access_token);
-      setCopiedToken(true);
-      setTimeout(() => setCopiedToken(false), 2500);
-      toast({
-        title: "Token Copied",
-        description: "Access token copied to clipboard.",
-      });
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!candidateName.trim()) return toast({ title: "Name required", description: "Enter your name to submit this application.", variant: "destructive" });
+    if (!file) return setFileError("Choose a PDF resume to continue.");
+    if (!jobId || !acceptingApplications || isSubmitting) return;
+
+    if (createdApplication) return void uploadResume(createdApplication, file);
+    setStep("creating");
+    try {
+      const application = await marketplaceApi.submitApplication(jobId, { candidate_name: candidateName.trim() });
+      setCreatedApplication(application);
+      await uploadResume(application, file);
+    } catch (error) {
+      setStep("idle");
+      toast({ title: "Application could not be created", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
     }
   };
 
-  if (isLoadingJob) {
-    return (
-      <div className="py-24 flex justify-center">
-        <LoadingSpinner size="lg" text="Loading application portal..." />
-      </div>
-    );
-  }
+  if (jobQuery.isLoading) return <div className="flex min-h-[55vh] items-center justify-center"><LoadingSpinner size="lg" text="Loading application details…" /></div>;
+  if (jobQuery.isError || !job) return <EmptyState title="Position unavailable" description="This job posting could not be retrieved." actionLabel="Back to job openings" onAction={() => navigate("/jobs")} />;
+  if (step === "success") return <SubmissionSuccess jobTitle={job.title} onApplications={() => navigate("/candidate/dashboard")} onBrowse={() => navigate("/jobs")} />;
 
-  if (!job) {
-    return (
-      <EmptyState
-        title="Position Unavailable"
-        description="This job posting could not be retrieved."
-        actionLabel="Back to Marketplace"
-        onAction={() => navigate("/jobs")}
-      />
-    );
-  }
+  return <div className="mx-auto max-w-[920px] space-y-5 pb-5">
+    <Link to={`/jobs/${job.job_id}`} className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-500 transition-colors hover:text-indigo-700"><ArrowLeft className="h-4 w-4" />Back to job details</Link>
+    <header><h1 className="text-3xl font-semibold tracking-tight text-slate-900">Submit your application</h1><p className="mt-1 text-sm text-slate-500">You’re applying for <span className="font-medium text-slate-700">{job.title}</span>.</p></header>
 
-  // Success view
-  if (uploadStep === "success" && submissionResult) {
-    return (
-      <div className="max-w-2xl mx-auto py-8">
-        <Card className="border-emerald-200 bg-gradient-to-b from-white to-emerald-50/20 shadow-xl overflow-hidden">
-          <div className="h-2 bg-emerald-500 w-full" />
-          <CardHeader className="text-center pt-8 pb-4">
-            <div className="mx-auto h-16 w-16 bg-emerald-100 rounded-full flex items-center justify-center mb-3">
-              <CheckCircle2 className="h-9 w-9 text-emerald-600" />
-            </div>
-            <CardTitle className="text-2xl font-bold text-slate-900">
-              Application Successfully Received!
-            </CardTitle>
-            <CardDescription className="text-slate-600 text-sm max-w-md mx-auto mt-2">
-              Your resume for <span className="font-semibold text-slate-900">{job.title}</span> has entered the automated extraction and AI evaluation pipeline.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-6 px-8">
-            <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
-              <div className="flex justify-between items-center text-sm border-b border-slate-100 pb-2">
-                <span className="text-slate-500">Application Reference ID</span>
-                <span className="font-mono font-semibold text-slate-800 text-xs sm:text-sm">
-                  {submissionResult.application_id}
-                </span>
-              </div>
-              <div>
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-500 block mb-1">
-                  Candidate Access Token
-                </label>
-                <div className="flex items-center gap-2">
-                  <div className="flex-1 font-mono text-xs bg-slate-50 p-2.5 rounded-lg border border-slate-200 text-slate-800 break-all select-all">
-                    {submissionResult.candidate_access_token}
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={handleCopyToken}
-                    className="shrink-0 h-10 px-3"
-                  >
-                    {copiedToken ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}
-                  </Button>
-                </div>
-                <p className="text-xs text-amber-700 bg-amber-50 p-2 rounded mt-2 border border-amber-200/60">
-                  ⚠️ <strong>Note:</strong> This token has also been bound to your signed-in account. You can view progress anytime from your candidate dashboard.
-                </p>
-              </div>
-            </div>
-          </CardContent>
-          <CardFooter className="flex flex-col sm:flex-row gap-3 pt-2 pb-8 px-8">
-            <Button
-              className="w-full sm:flex-1 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold"
-              onClick={() => navigate("/candidate/dashboard")}
-            >
-              Go to Candidate Dashboard
-            </Button>
-            <Button
-              variant="outline"
-              className="w-full sm:flex-1"
-              onClick={() => navigate("/jobs")}
-            >
-              Explore More Roles
-            </Button>
-          </CardFooter>
-        </Card>
-      </div>
-    );
-  }
-
-  return (
-    <div className="max-w-3xl mx-auto space-y-6 py-4">
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={() => navigate(`/jobs/${jobId}`)}
-        className="text-slate-600 hover:text-slate-900 -ml-2"
-      >
-        <ArrowLeft className="h-4 w-4 mr-2" />
-        Back to Requisition
-      </Button>
-
-      <Card className="border-slate-200 shadow-md">
-        <CardHeader className="border-b border-slate-100 bg-slate-50/60">
-          <Badge className="w-fit mb-1 bg-indigo-100 text-indigo-700 hover:bg-indigo-100">
-            Direct Application
-          </Badge>
-          <CardTitle className="text-2xl font-bold text-slate-900">
-            Apply for {job.title}
-          </CardTitle>
-          <CardDescription className="text-slate-600">
-            Complete the form and attach your latest resume in PDF format.
-          </CardDescription>
-        </CardHeader>
-
-        <form onSubmit={handleSubmit}>
-          <CardContent className="space-y-6 pt-6">
-            {/* Candidate Details */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="candidateName" className="font-semibold text-slate-800">
-                  Full Name <span className="text-rose-500">*</span>
-                </Label>
-                <Input
-                  id="candidateName"
-                  placeholder="e.g. Alex Morgan"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  required
-                  disabled={isSubmitting}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="candidateEmail" className="font-semibold text-slate-800">
-                  Email Address
-                </Label>
-                <Input
-                  id="candidateEmail"
-                  type="email"
-                  placeholder="alex.morgan@example.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  disabled={isSubmitting}
-                />
-                <span className="text-xs text-slate-400">Used for status and feedback notifications</span>
-              </div>
-            </div>
-
-            {/* Resume File Upload Zone */}
-            <div className="space-y-2">
-              <Label className="font-semibold text-slate-800">
-                Resume PDF <span className="text-rose-500">*</span>
-              </Label>
-              <div
-                onDragEnter={handleDrag}
-                onDragLeave={handleDrag}
-                onDragOver={handleDrag}
-                onDrop={handleDrop}
-                onClick={() => fileInputRef.current?.click()}
-                className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-all duration-200 ${
-                  dragActive
-                    ? "border-indigo-600 bg-indigo-50/50"
-                    : file
-                    ? "border-emerald-400 bg-emerald-50/30"
-                    : "border-slate-300 hover:border-indigo-400 bg-slate-50/50"
-                }`}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="application/pdf"
-                  onChange={handleFileInputChange}
-                  className="hidden"
-                />
-
-                {file ? (
-                  <div className="flex flex-col items-center gap-2">
-                    <div className="h-12 w-12 rounded-full bg-emerald-100 flex items-center justify-center text-emerald-600">
-                      <FileText className="h-6 w-6" />
-                    </div>
-                    <p className="font-semibold text-slate-900 text-sm">{file.name}</p>
-                    <p className="text-xs text-slate-500">
-                      {(file.size / 1024 / 1024).toFixed(2)} MB • Click or drag to replace
-                    </p>
-                  </div>
-                ) : (
-                  <div className="flex flex-col items-center gap-2">
-                    <div className="h-12 w-12 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-600">
-                      <Upload className="h-6 w-6" />
-                    </div>
-                    <div>
-                      <p className="font-semibold text-slate-900 text-sm">
-                        Click to upload or drag & drop your PDF resume
-                      </p>
-                      <p className="text-xs text-slate-500 mt-1">
-                        PDF format only, up to 10MB
-                      </p>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Pipeline Notice */}
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 flex items-start gap-3">
-              <CheckCircle2 className="h-5 w-5 text-indigo-600 shrink-0 mt-0.5" />
-              <div className="text-xs text-slate-600 leading-relaxed">
-                <strong className="text-slate-800">What happens next:</strong> Your document is securely stored in AWS S3, converted with Amazon Textract, vectorized, and evaluated objectively against the role rubric.
-              </div>
-            </div>
-          </CardContent>
-
-          <CardFooter className="border-t border-slate-100 bg-slate-50/30 flex justify-end gap-3 py-4">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={isSubmitting}
-              onClick={() => navigate(`/jobs/${jobId}`)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              disabled={isSubmitting}
-              className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold px-6"
-            >
-              {isSubmitting ? (
-                <div className="flex items-center gap-2">
-                  <LoadingSpinner size="sm" className="text-white" />
-                  <span>
-                    {uploadStep === "creating" ? "Initializing..." : "Uploading PDF..."}
-                  </span>
-                </div>
-              ) : (
-                <span className="flex items-center gap-1.5">
-                  Submit Application
-                  <ArrowRight className="h-4 w-4" />
-                </span>
-              )}
-            </Button>
-          </CardFooter>
-        </form>
-      </Card>
-    </div>
-  );
+    {!acceptingApplications ? <section className="rounded-xl border border-amber-200 bg-amber-50 p-5"><h2 className="text-base font-semibold text-amber-950">This job is no longer accepting applications</h2><p className="mt-1 text-sm text-amber-900">No application was created. Browse other open positions to find another opportunity.</p><Button className="mt-4" variant="outline" onClick={() => navigate("/jobs")}>Browse job openings</Button></section>
+      : <form onSubmit={submit} className="rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+        <div className="border-b border-slate-100 p-5 sm:p-7"><h2 className="text-lg font-semibold text-slate-900">Applicant information</h2><p className="mt-1 text-sm text-slate-500">Your candidate account is used to keep this application private.</p></div>
+        <div className="space-y-7 p-5 sm:p-7">
+          <div className="max-w-md space-y-2"><Label htmlFor="candidate-name" className="text-sm font-medium text-slate-700">Full name <span className="text-rose-600">*</span></Label><Input id="candidate-name" value={candidateName} onChange={(event) => setCandidateName(event.target.value)} disabled={isSubmitting || Boolean(createdApplication)} required autoComplete="name" /></div>
+          <div className="border-t border-slate-100 pt-6"><Label htmlFor="resume-file" className="text-base font-semibold text-slate-900">Upload your resume <span className="text-rose-600">*</span></Label><p className="mt-1 text-sm text-slate-500">Select one PDF resume for this application.</p>
+            <label htmlFor="resume-file" onDragOver={(event) => event.preventDefault()} onDrop={handleDrop} className={`mt-4 flex min-h-40 cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-5 py-7 text-center transition-colors ${file ? "border-emerald-300 bg-emerald-50/50" : "border-indigo-200 bg-slate-50 hover:border-indigo-400 hover:bg-indigo-50/30"} ${isSubmitting || Boolean(createdApplication) ? "cursor-not-allowed opacity-70" : ""}`}>
+              <input ref={inputRef} id="resume-file" type="file" accept="application/pdf,.pdf" className="sr-only" disabled={isSubmitting || Boolean(createdApplication)} onChange={(event) => selectFile(event.target.files?.item(0) || undefined)} />
+              <span className="grid h-11 w-11 place-items-center rounded-xl bg-white text-indigo-600 shadow-sm"><Upload className="h-5 w-5" /></span><span className="mt-3 text-sm font-semibold text-slate-900">Drag and drop your resume here</span><span className="mt-1 text-sm text-indigo-700">or browse files</span><span className="mt-1 text-xs text-slate-500">PDF documents only</span>
+            </label>
+            {fileError && <p className="mt-2 flex items-center gap-1.5 text-sm text-rose-700"><AlertCircle className="h-4 w-4" />{fileError}</p>}
+            {file && <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3"><span className="flex min-w-0 items-center gap-3"><span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-rose-50 text-xs font-semibold text-rose-600">PDF</span><span className="min-w-0"><span className="block truncate text-sm font-medium text-slate-800">{file.name}</span><span className="block text-xs text-slate-500">{formatFileSize(file.size)} · Ready to submit</span></span></span>{!createdApplication && <Button type="button" variant="ghost" size="sm" onClick={() => { setFile(null); setFileError(null); if (inputRef.current) inputRef.current.value = ""; }} disabled={isSubmitting}>Remove <X className="ml-1 h-3.5 w-3.5" /></Button>}</div>}
+          </div>
+          {step === "upload_failed" && <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"><p className="font-semibold">Your application was created, but the resume upload did not finish.</p><p className="mt-1">{uploadError || "Retry the upload using the secure link while it remains valid."} Retrying uses the same application record and does not create a duplicate.</p></div>}
+          <p className="rounded-lg bg-slate-50 p-4 text-sm leading-6 text-slate-600">Your resume will be used to assess your application against this role. Recruiters make final selection decisions.</p>
+        </div>
+        <div className="flex flex-col-reverse gap-3 border-t border-slate-100 bg-slate-50/50 p-5 sm:flex-row sm:justify-end"><Button type="button" variant="outline" disabled={isSubmitting} onClick={() => navigate(`/jobs/${job.job_id}`)}>Cancel</Button><Button type="submit" disabled={isSubmitting || !file || !candidateName.trim()}>{isSubmitting ? <><Loader2 className="mr-1.5 h-4 w-4 animate-spin" />{step === "creating" ? "Creating application…" : "Uploading resume…"}</> : step === "upload_failed" ? <>Retry upload <Upload className="ml-1.5 h-4 w-4" /></> : <>Submit application <ArrowRight className="ml-1.5 h-4 w-4" /></>}</Button></div>
+      </form>}
+  </div>;
 };
+
+function SubmissionSuccess({ jobTitle, onApplications, onBrowse }: { jobTitle: string; onApplications: () => void; onBrowse: () => void }) {
+  return <div className="mx-auto max-w-2xl py-6"><section className="overflow-hidden rounded-xl border border-emerald-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]"><div className="h-1.5 bg-emerald-500" /><div className="p-6 sm:p-8"><span className="grid h-14 w-14 place-items-center rounded-full bg-emerald-50 text-emerald-600"><CheckCircle2 className="h-7 w-7" /></span><h1 className="mt-5 text-2xl font-semibold tracking-tight text-slate-900">Application submitted successfully</h1><p className="mt-1 text-sm text-slate-500">{jobTitle}</p><div className="mt-7 space-y-5 border-y border-slate-100 py-6"><Milestone complete title="Application received" description="Your application record has been created." /><Milestone complete title="Resume uploaded" description="Your PDF resume was uploaded successfully." /><Milestone title="Resume processing" description="Your resume can now be prepared for screening." /><Milestone title="Recruitment assessment" description="Check My applications for any available updates." /></div><div className="mt-6 flex flex-col gap-3 sm:flex-row"><Button className="flex-1" onClick={onApplications}>Go to my applications <ArrowRight className="ml-1.5 h-4 w-4" /></Button><Button variant="outline" className="flex-1" onClick={onBrowse}>Browse more jobs</Button></div></div></section></div>;
+}
+
+function Milestone({ complete = false, title, description }: { complete?: boolean; title: string; description: string }) {
+  return <div className="flex gap-3"><span className={`mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full ${complete ? "bg-emerald-500 text-white" : "border-2 border-slate-300 bg-white"}`}>{complete && <CheckCircle2 className="h-3.5 w-3.5" />}</span><div><p className="text-sm font-semibold text-slate-800">{title}</p><p className="mt-0.5 text-sm text-slate-500">{description}</p></div></div>;
+}
