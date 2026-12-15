@@ -368,17 +368,6 @@ class TestPhase4ApiEndpoints:
             assert data["rubric_status"] == "APPROVED"
 
     def test_review_queue_list_and_resolve_endpoints(self, recruiter_claims):
-        from phase4.review_queue import GLOBAL_REVIEW_QUEUE
-        # Clear & Enqueue an item
-        GLOBAL_REVIEW_QUEUE.enqueue(
-            resume_id="cand-flagged-01",
-            candidate_id="cand-flagged-01",
-            job_id="job-101",
-            flag_reasons=["possible_false_negative"],
-            rerank_rank=8,
-            weighted_score=0.92,
-        )
-
         collections = {
             "jobs": InMemoryCollection([
                 {"_id": "job-101", "job_id": "job-101", "tenant_id": "tenant-100"}
@@ -392,7 +381,17 @@ class TestPhase4ApiEndpoints:
             "applications": InMemoryCollection([
                 {"_id": "cand-flagged-01", "candidate_id": "cand-flagged-01", "job_id": "job-101", "tenant_id": "tenant-100", "decision": "UNDECIDED"}
             ]),
-            "phase4_review_queue": InMemoryCollection(),
+            "phase4_review_queue": InMemoryCollection([{
+                "_id": "tenant-100:job-101:cand-flagged-01",
+                "resume_id": "cand-flagged-01",
+                "candidate_id": "cand-flagged-01",
+                "job_id": "job-101",
+                "tenant_id": "tenant-100",
+                "status": "NEEDS_REVIEW",
+                "flag_reasons": ["possible_false_negative"],
+                "rerank_rank": 8,
+                "weighted_score": 0.92,
+            }]),
             "phase4_review_history": InMemoryCollection(),
         }
         mock_client = _mock_mongo(collections)

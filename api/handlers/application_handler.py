@@ -39,6 +39,7 @@ import re
 import secrets
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Optional
 
 import boto3
@@ -113,6 +114,64 @@ def _resolve_job_tenant(db, job_id: str) -> Optional[str]:
     if not job:
         return None
     return job.get("tenant_id")
+
+
+def _resolve_scoped_application(db, job_id: str, tenant_id: str, identifier: str) -> tuple[Optional[dict], Optional[dict]]:
+    """Resolve an application within an already-authorized job scope.
+
+    Current clients send a canonical application ID. Older clients may still
+    send a candidate ID, which is not unique enough to select arbitrarily.
+    """
+    app_scope = {"job_id": job_id, "tenant_id": tenant_id}
+    applications = db["applications"]
+    app = applications.find_one({**app_scope, "_id": identifier})
+    if not app:
+        app = applications.find_one({**app_scope, "application_id": identifier})
+    if app:
+        return app, None
+
+    matches_cursor = applications.find({**app_scope, "candidate_id": identifier})
+    matches = list(matches_cursor.limit(2)) if hasattr(matches_cursor, "limit") else list(matches_cursor)[:2]
+    if len(matches) > 1:
+        return None, _response(409, {
+            "error": "Candidate identifier is ambiguous; use application_id.",
+            "code": "AMBIGUOUS_CANDIDATE_ID",
+        })
+    if matches:
+        return matches[0], None
+    return None, _response(404, {"error": "Candidate application not found."})
+
+
+def _report_matches_application(report: Any, job_id: str, application: dict) -> bool:
+    """Require persisted report provenance before returning legacy report data."""
+    if not isinstance(report, dict):
+        return False
+    application_ids = {str(value) for value in (application.get("_id"), application.get("application_id")) if value is not None}
+    candidate_id = application.get("candidate_id")
+    return (
+        report.get("job_id") == job_id
+        and str(report.get("application_id")) in application_ids
+        and candidate_id is not None
+        and report.get("candidate_id") == candidate_id
+    )
+
+
+def _legacy_report_path(job_id: str, candidate_id: str) -> Optional[Path]:
+    """Build a contained local Phase 4 report path or reject unsafe identifiers."""
+    from phase4 import config
+
+    if any(token in value for value in (job_id, candidate_id) for token in ("/", "\\", "..")):
+        logger.warning("Rejected unsafe local report identifier for job %s.", job_id)
+        return None
+
+    reports_root = Path(config.REPORTS_DIR).resolve()
+    report_path = (reports_root / job_id / f"hr_report_{candidate_id}.json").resolve()
+    try:
+        report_path.relative_to(reports_root)
+    except ValueError:
+        logger.warning("Rejected unsafe local report path for job %s.", job_id)
+        return None
+    return report_path
 
 
 # ─── Route Handlers ────────────────────────────────────────────────────────────
@@ -1237,12 +1296,12 @@ def _get_screening_status(event: dict) -> dict:
         indexed_apps = db["applications"].count_documents({"job_id": job_id, "tenant_id": tenant_id, "phase2_status": "INDEXED", "status": {"$ne": "ARCHIVED"}}) if hasattr(db["applications"], "count_documents") else 0
 
         from phase4.daily_budget import DailyBudget
-        from phase4.review_queue import GLOBAL_REVIEW_QUEUE, ReviewQueueManager
+        from phase4.review_queue import ReviewQueueManager
 
         budget_info = DailyBudget(mongo_db=db).get_budget_status()
         rq_mgr = ReviewQueueManager(mongo_db=db)
         db_items = rq_mgr.list_items(job_id=job_id, status="NEEDS_REVIEW", tenant_id=tenant_id)
-        pending_review_count = len(db_items) if db_items else len(GLOBAL_REVIEW_QUEUE.list_items(job_id=job_id, status="NEEDS_REVIEW"))
+        pending_review_count = len(db_items)
 
     shortlisted_target = job.get("final_shortlisted_candidates_count", 5)
     run_status = latest_run.get("status") if latest_run else "NOT_STARTED"
@@ -1278,15 +1337,6 @@ def _get_candidate_report(event: dict) -> dict:
     if not job_id or not candidate_id:
         return _response(400, {"error": "job_id and candidate_id path parameters are required."})
 
-    from phase4 import config
-    json_path = config.REPORTS_DIR / job_id / f"hr_report_{candidate_id}.json"
-    if json_path.exists():
-        try:
-            with open(json_path, "r", encoding="utf-8") as f:
-                return _response(200, json.load(f))
-        except Exception:
-            pass
-
     with _get_mongo() as client:
         db = client[MONGODB_DATABASE]
         job = db["jobs"].find_one({"_id": job_id})
@@ -1306,17 +1356,49 @@ def _get_candidate_report(event: dict) -> dict:
                 "code": "FORBIDDEN",
             })
 
+        # Resolve an authoritative application before reading a report from
+        # either storage source. This keeps the legacy disk filename scoped to
+        # a real application in the authorized tenant and preserves ambiguity
+        # protection for old candidate-id callers.
+        application, app_error = _resolve_scoped_application(db, job_id, tenant_id, candidate_id)
+        if app_error:
+            return app_error
+
+        report_candidate_id = application.get("candidate_id")
+        json_path = _legacy_report_path(job_id, report_candidate_id) if report_candidate_id else None
+        if json_path and json_path.is_file():
+            try:
+                with open(json_path, "r", encoding="utf-8") as f:
+                    local_report = json.load(f)
+                if _report_matches_application(local_report, job_id, application):
+                    return _response(200, local_report)
+                logger.warning("Ignoring local report with invalid provenance for job %s.", job_id)
+            except (OSError, json.JSONDecodeError) as exc:
+                logger.warning("Unable to read local report for job %s: %s", job_id, exc)
+
+        stored_report = application.get("hr_report")
+        if _report_matches_application(stored_report, job_id, application):
+            return _response(200, stored_report)
+
         run = db["screening_runs"].find_one(
             {"job_id": job_id, "tenant_id": tenant_id, "status": "COMPLETED"},
             sort=[("completed_at", -1)],
         )
         if run and "candidates" in run:
             for cand in run["candidates"]:
-                if cand.get("candidate_id") == candidate_id or cand.get("application_id") == candidate_id:
+                app_ids = {str(value) for value in (application.get("_id"), application.get("application_id")) if value is not None}
+                candidate_matches_application = (
+                    str(cand.get("application_id")) in app_ids
+                    if cand.get("application_id") is not None
+                    else cand.get("candidate_id") == report_candidate_id
+                )
+                if candidate_matches_application:
+                    if _report_matches_application(cand.get("hr_report"), job_id, application):
+                        return _response(200, cand["hr_report"])
+                    # Phase 2/3 explanations are not HR reports, but are kept
+                    # available for the same verified application as before.
                     if "explanation" in cand:
                         return _response(200, cand["explanation"])
-                    elif "hr_report" in cand:
-                        return _response(200, cand["hr_report"])
 
     return _response(404, {"error": f"Report not found for candidate {candidate_id} in job {job_id}."})
 
@@ -1356,11 +1438,9 @@ def _get_review_queue(event: dict) -> dict:
                     "code": "FORBIDDEN",
                 })
 
-            from phase4.review_queue import GLOBAL_REVIEW_QUEUE, ReviewQueueManager
+            from phase4.review_queue import ReviewQueueManager
             rq_mgr = ReviewQueueManager(mongo_db=db)
             items = rq_mgr.list_items(job_id=job_id, status=status_filter, tenant_id=tenant_id)
-            if not items:
-                items = GLOBAL_REVIEW_QUEUE.list_items(job_id=job_id, status=status_filter)
 
         return _response(200, {
             "job_id": job_id,
@@ -1368,19 +1448,16 @@ def _get_review_queue(event: dict) -> dict:
             "items": [item.model_dump() for item in items],
         })
     except Exception as exc:
-        logger.warning("MongoDB access failed in _get_review_queue (%s), using local fallback.", exc)
-        from phase4.review_queue import GLOBAL_REVIEW_QUEUE
-        items = GLOBAL_REVIEW_QUEUE.list_items(job_id=job_id, status=status_filter)
-        return _response(200, {
-            "job_id": job_id,
-            "count": len(items),
-            "items": [item.model_dump() for item in items],
+        logger.warning("MongoDB access failed in _get_review_queue: %s", exc)
+        return _response(503, {
+            "error": "Review queue is temporarily unavailable.",
+            "code": "REVIEW_QUEUE_UNAVAILABLE",
         })
 
 
 def _post_review_queue_action(event: dict) -> dict:
     """
-    POST /jobs/{job_id}/review-queue/{candidate_id}/action  [PROTECTED — requires MEMBER role in owning tenant]
+    POST /jobs/{job_id}/review-queue/{candidate_id}/action  [PROTECTED — action-specific role in owning tenant]
     Resolves a review item with action: promote | confirm_reject | fix_rubric.
     """
     auth, err = _require_auth(event)
@@ -1411,33 +1488,26 @@ def _post_review_queue_action(event: dict) -> dict:
             if not tenant_id:
                 return _response(404, {"error": "Job not found."})
 
+            required_role = "ADMIN" if action in ("promote", "confirm_reject") else "MEMBER"
             membership = require_tenant_access(
-                db["tenant_memberships"], auth, tenant_id, minimum_role="MEMBER"
+                db["tenant_memberships"], auth, tenant_id, minimum_role=required_role
             )
             if not membership:
                 return _response(403, {
-                    "error": "You do not have access to this job's tenant.",
+                    "error": "You do not have permission to perform this review action.",
                     "code": "FORBIDDEN",
                 })
 
-            from phase4.review_queue import GLOBAL_REVIEW_QUEUE, ReviewQueueManager
+            from phase4.review_queue import ReviewQueueManager
             rq_mgr = ReviewQueueManager(mongo_db=db)
-            try:
-                resolved = rq_mgr.resolve(
-                    resume_id=candidate_id,
-                    action=action,
-                    notes=notes,
-                    resolved_by=auth.user_sub,
-                    job_id=job_id,
-                    tenant_id=tenant_id,
-                )
-            except KeyError:
-                resolved = GLOBAL_REVIEW_QUEUE.resolve(
-                    resume_id=candidate_id,
-                    action=action,
-                    notes=notes,
-                    resolved_by=auth.user_sub,
-                )
+            resolved = rq_mgr.resolve(
+                resume_id=candidate_id,
+                action=action,
+                notes=notes,
+                resolved_by=auth.user_sub,
+                job_id=job_id,
+                tenant_id=tenant_id,
+            )
 
             # Synchronize application decision status in MongoDB
             if action in ("promote", "confirm_reject"):
@@ -1528,20 +1598,11 @@ def _post_review_queue_action(event: dict) -> dict:
     except KeyError:
         return _response(404, {"error": f"Candidate {candidate_id} not found in review queue."})
     except Exception as exc:
-        logger.warning("MongoDB access failed in _post_review_queue_action (%s), using local fallback.", exc)
-        from phase4.review_queue import GLOBAL_REVIEW_QUEUE
-        try:
-            resolved = GLOBAL_REVIEW_QUEUE.resolve(
-                resume_id=candidate_id,
-                action=action,
-                notes=notes,
-                resolved_by=auth.user_sub,
-            )
-            return _response(200, resolved.model_dump())
-        except KeyError:
-            return _response(404, {"error": f"Candidate {candidate_id} not found in review queue."})
-        except Exception as inner_exc:
-            return _response(500, {"error": f"Failed to resolve review item: {inner_exc}"})
+        logger.warning("MongoDB access failed in _post_review_queue_action: %s", exc)
+        return _response(503, {
+            "error": "Review queue is temporarily unavailable.",
+            "code": "REVIEW_QUEUE_UNAVAILABLE",
+        })
 
 
 def _get_candidate_feedback(event: dict, owned_candidate_sub: Optional[str] = None) -> dict:

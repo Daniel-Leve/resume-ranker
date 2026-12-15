@@ -1208,7 +1208,7 @@ paths:
   /jobs/{job_id}/candidates/{candidate_id}/report:
     get:
       summary: Get HR Candidate Shortlist Report
-      description: Returns the comprehensive HR shortlist report containing match matrix, strengths, gaps, risks, and 3-5 targeted interview questions.
+      description: Returns the comprehensive HR report for one unambiguous application in the job's owning tenant. Requires recruiter MEMBER membership. Legacy local reports are returned only when their job, candidate, and application provenance matches the authorized application.
       security:
         - CognitoAuth: []
       parameters:
@@ -1225,13 +1225,19 @@ paths:
       responses:
         '200':
           description: Candidate HR report.
+        '401':
+          description: Authentication required.
+        '403':
+          description: Caller is not a MEMBER of the owning tenant.
+        '409':
+          description: Legacy candidate identifier is ambiguous; use application_id.
         '404':
-          description: Report not found.
+          description: Job, application, or report not found.
 
   /jobs/{job_id}/review-queue:
     get:
       summary: List Human Review Queue Items
-      description: Lists candidate applications flagged for human recruiter review (e.g. false negative risk, poor parse quality, unverified quotes).
+      description: Lists candidate applications flagged for human recruiter review in the owning tenant. Requires recruiter MEMBER membership. The endpoint fails closed when authoritative queue storage is unavailable.
       security:
         - CognitoAuth: []
       parameters:
@@ -1249,11 +1255,17 @@ paths:
       responses:
         '200':
           description: Review queue items.
+        '401':
+          description: Authentication required.
+        '403':
+          description: Caller is not a MEMBER of the owning tenant.
+        '503':
+          description: Authoritative review queue storage is temporarily unavailable.
 
   /jobs/{job_id}/review-queue/{candidate_id}/action:
     post:
       summary: Resolve Human Review Item
-      description: Resolves a flagged candidate with an action (promote, confirm_reject, fix_rubric) and records the decision in labeled training history.
+      description: Resolves a tenant-scoped review item. promote and confirm_reject persist final candidate decisions and require ADMIN. fix_rubric is a non-decision review follow-up and requires MEMBER. The endpoint fails closed when authoritative queue storage is unavailable.
       security:
         - CognitoAuth: []
       parameters:
@@ -1286,8 +1298,14 @@ paths:
           description: Review item resolved successfully.
         '400':
           description: Invalid action parameter.
+        '401':
+          description: Authentication required.
+        '403':
+          description: Caller lacks the action-specific tenant role.
         '404':
           description: Candidate not found in review queue.
+        '503':
+          description: Authoritative review queue storage is temporarily unavailable.
 
   /jobs/{job_id}/applications/{application_id}/feedback:
     get:
